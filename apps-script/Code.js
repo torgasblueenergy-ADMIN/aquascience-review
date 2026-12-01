@@ -30,9 +30,10 @@ const SPREADSHEET_ID   = "1CNlEzqUcRUNjzsEKmAlXCw-HKLpoEVvoMF2dWVHXHFg";
 const EMAIL_TORGAS = "torgasblueenergy@gmail.com";
 
 // Koordinator utama (Pak Tora). Jika kosong: akun role "admin" pertama di tab Accounts.
-const EMAIL_APPROVER = "";
-// Koordinator cadangan. Jika kosong: akun role "cadangan" dan admin lain di tab Accounts.
-const EMAIL_BACKUP_APPROVER = "";
+const EMAIL_APPROVER = "buntora.pasaribu@unpad.ac.id";
+// Koordinator cadangan. Jika diisi, hanya alamat ini yang menjadi cadangan.
+// Jika kosong: akun role "cadangan" dan admin lain di tab Accounts.
+const EMAIL_BACKUP_APPROVER = EMAIL_TORGAS;
 
 // 3. IDENTITAS PENGIRIM & ALAMAT WEB
 const SENDER_NAME = "Clinic Manuscript FPIK Unpad";
@@ -161,7 +162,7 @@ function getApproverSets_(accounts) {
   const admins = accounts.filter((a) => a.role === "admin").sort((a, b) => a.slot - b.slot);
 
   let primary;
-  if (EMAIL_APPROVER) primary = { name: findName(EMAIL_APPROVER), email: EMAIL_APPROVER };
+  if (EMAIL_APPROVER) primary = { name: findName(EMAIL_APPROVER) || "Pak Tora", email: EMAIL_APPROVER };
   else if (admins.length) primary = { name: admins[0].name, email: admins[0].email };
   else primary = { name: "", email: EMAIL_TORGAS };
 
@@ -173,9 +174,12 @@ function getApproverSets_(accounts) {
     seen[email.toLowerCase()] = true;
     backup.push({ name: name, email: email });
   };
-  if (EMAIL_BACKUP_APPROVER) add(findName(EMAIL_BACKUP_APPROVER), EMAIL_BACKUP_APPROVER);
-  accounts.filter((a) => a.role === "cadangan").forEach((a) => add(a.name, a.email));
-  admins.forEach((a) => add(a.name, a.email));
+  if (EMAIL_BACKUP_APPROVER) {
+    add(findName(EMAIL_BACKUP_APPROVER) || "Torgas Blue Energy", EMAIL_BACKUP_APPROVER);
+  } else {
+    accounts.filter((a) => a.role === "cadangan").forEach((a) => add(a.name, a.email));
+    admins.forEach((a) => add(a.name, a.email));
+  }
 
   return { primary: [primary], backup: backup };
 }

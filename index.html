@@ -183,6 +183,10 @@
         Selesai: "Completed",
         "Sedang Direview": "Under Review",
         "Dalam Antrean": "In Queue",
+        "Menunggu Persetujuan": "Awaiting Approval",
+        "Menunggu Verifikasi": "Awaiting Verification",
+        "Revisi Reviewer": "Reviewer Revision",
+        Ditolak: "Rejected",
       };
 
       const translateDomain = (val, lang) => (lang === "en" && DOMAIN_EN_MAP[val] ? DOMAIN_EN_MAP[val] : val);
@@ -765,7 +769,7 @@
         };
 
         const activeQueueList = useMemo(() => {
-          return manuscripts.filter((m) => m.status !== "Selesai");
+          return manuscripts.filter((m) => m.status !== "Selesai" && m.status !== "Ditolak");
         }, [manuscripts]);
 
         const completedCount = useMemo(() => {
@@ -1126,6 +1130,7 @@
                 action: "completeReview",
                 id: selectedReviewId,
                 reviewerName: loggedReviewer.name,
+                reviewerEmail: loggedReviewer.email,
                 revisedFileName: revisedPdfFile.name,
                 revisedFileBase64: revisedBase64,
                 reviewNotes: finalNotes,
@@ -1146,8 +1151,9 @@
                 m.id === selectedReviewId
                   ? {
                       ...m,
-                      status: "Selesai",
-                      progressStep: 4,
+                      status: result.status || "Menunggu Verifikasi",
+                      progressStep: result.progressStep || 3,
+                      approvalNote: "",
                       reviewerName: loggedReviewer.name,
                       revisedFileName: savedRevisedName,
                       revisedFileUrl: result.revisedFileUrl || "",
@@ -1160,8 +1166,8 @@
 
             setReviewSuccessBanner(
               isEn
-                ? `Revised PDF (${savedRevisedName}) & ${validJournals.length} journal recommendations for ${selectedReviewId} have been emailed to the author (${activeReviewManuscript.authorEmail})`
-                : `File PDF revisi (${savedRevisedName}) & ${validJournals.length} rekomendasi jurnal untuk kode ${selectedReviewId} berhasil dikirim ke email penulis (${activeReviewManuscript.authorEmail})`,
+                ? `Revised PDF (${savedRevisedName}) & ${validJournals.length} journal recommendations for ${selectedReviewId} have been sent to the coordinator for verification. Once approved, they will be emailed to the author (${activeReviewManuscript.authorEmail}).`
+                : `File PDF revisi (${savedRevisedName}) & ${validJournals.length} rekomendasi jurnal untuk kode ${selectedReviewId} sudah dikirim ke koordinator untuk diverifikasi. Setelah disetujui, hasil otomatis dikirim ke email penulis (${activeReviewManuscript.authorEmail}).`,
             );
 
             setRevisedPdfFile(null);
@@ -2020,7 +2026,7 @@
                                     <strong>
                                       {translateDomain(submitReceipt.domain, lang)} — {translateField(submitReceipt.studyField, lang)}
                                     </strong>
-                                    ) has been saved to Google Drive (<strong>{submitReceipt.monthFolder}</strong>) and added to the review queue. A confirmation receipt has been emailed to{" "}
+                                    ) has been saved to Google Drive (<strong>{submitReceipt.monthFolder}</strong>) and is awaiting coordinator approval before being sent to the field reviewer. A confirmation receipt has been emailed to{" "}
                                     <strong className="break-all">{submitReceipt.authorEmail}</strong>.
                                   </>
                                 ) : (
@@ -2029,7 +2035,7 @@
                                     <strong>
                                       {submitReceipt.domain} — {submitReceipt.studyField}
                                     </strong>
-                                    ) telah tersimpan dan masuk ke antrean review. Tanda terima otomatis telah dikirimkan ke email{" "}
+                                    ) telah tersimpan dan menunggu persetujuan koordinator sebelum diteruskan ke reviewer bidang. Tanda terima otomatis telah dikirimkan ke email{" "}
                                     <strong className="break-all">{submitReceipt.authorEmail}</strong>.
                                   </>
                                 )}
@@ -2498,9 +2504,9 @@
                                 <ol className="space-y-3 text-xs sm:text-sm">
                                   {[
                                     { step: 1, label: isEn ? "PDF Uploaded to Database" : "PDF Telah Masuk Ke Database" },
-                                    { step: 2, label: isEn ? "Team Notified & Added to Review Queue" : "Email Notifikasi Tim & Masuk Daftar Antrean" },
+                                    { step: 2, label: isEn ? "Approved by Coordinator & Sent to Field Reviewer" : "Disetujui Koordinator & Dikirim ke Reviewer Bidang" },
                                     { step: 3, label: isEn ? "Peer Review Process in Progress" : "Proses Telaah Sedang Dilakukan" },
-                                    { step: 4, label: isEn ? "Revised File & Journal Recommendations Sent via Email" : "File Koreksi & Rekomendasi Jurnal Terkirim via Email" },
+                                    { step: 4, label: isEn ? "Verified by Coordinator, Revised File & Journal Recommendations Sent via Email" : "Diverifikasi Koordinator, File Koreksi & Rekomendasi Jurnal Terkirim via Email" },
                                   ].map((s) => {
                                     const done = trackedManuscript.progressStep >= s.step;
                                     return (
@@ -2803,6 +2809,29 @@
                               <div className="p-4 bg-[#f2552c]/10 border border-[#f2552c] text-[#b91c1c] text-xs sm:text-sm flex items-start gap-3">
                                 <AlertCircleIcon className="w-5 h-5 shrink-0 mt-0.5" />
                                 <span>{reviewErrorBanner}</span>
+                              </div>
+                            )}
+
+                            {activeReviewManuscript.status === "Revisi Reviewer" && (
+                              <div className="p-4 bg-[#f2552c]/10 border border-[#f2552c] text-xs sm:text-sm text-[#333333]">
+                                <p className="font-bold text-[#f2552c] mb-1">{isEn ? "Rejected by coordinator, please revise and resend:" : "Ditolak koordinator, mohon perbaiki lalu kirim ulang:"}</p>
+                                <p className="whitespace-pre-line">{activeReviewManuscript.approvalNote || (isEn ? "(no reason recorded)" : "(alasan tidak tercatat)")}</p>
+                              </div>
+                            )}
+
+                            {(activeReviewManuscript.status === "Menunggu Verifikasi" || activeReviewManuscript.status === "Menunggu Persetujuan" || activeReviewManuscript.status === "Ditolak") && (
+                              <div className="p-4 bg-[#f0f6fc] border border-[#004b8e]/30 text-xs sm:text-sm text-[#004b8e]">
+                                {activeReviewManuscript.status === "Menunggu Verifikasi"
+                                  ? isEn
+                                    ? "The review result has been submitted and is awaiting coordinator verification."
+                                    : "Hasil review sudah dikirim dan sedang menunggu verifikasi koordinator."
+                                  : activeReviewManuscript.status === "Menunggu Persetujuan"
+                                    ? isEn
+                                      ? "This manuscript is awaiting coordinator approval before it is sent to the reviewer."
+                                      : "Naskah ini menunggu persetujuan koordinator sebelum dikirim ke reviewer."
+                                    : isEn
+                                      ? `This manuscript was rejected by the coordinator.${activeReviewManuscript.approvalNote ? " Reason: " + activeReviewManuscript.approvalNote : ""}`
+                                      : `Naskah ini ditolak koordinator.${activeReviewManuscript.approvalNote ? " Alasan: " + activeReviewManuscript.approvalNote : ""}`}
                               </div>
                             )}
 

@@ -4,18 +4,21 @@
  * Google Drive + Google Sheets + Gmail Automation
  *
  * ALUR NASKAH
- *  1. Penulis submit         -> status "Menunggu Persetujuan"
- *     Email: tanda terima ke penulis, email Setujui/Tolak ke koordinator
- *     (Pak Tora), notifikasi info ke Torgas.
- *  2. Koordinator Setujui    -> status "Dalam Antrean", PDF dikirim ke reviewer bidang.
- *     Koordinator Tolak      -> status "Ditolak", penulis diberi tahu.
- *  3. Reviewer kirim hasil   -> status "Menunggu Verifikasi"
- *     Email Setujui/Tolak ke koordinator.
- *  4. Koordinator Setujui    -> status "Selesai", hasil dikirim ke penulis.
- *     Koordinator Tolak      -> status "Revisi Reviewer" + alasan dikirim ke reviewer.
+ *  1. Penulis submit          -> "Menunggu Persetujuan"
+ *     Tanda terima ke penulis, email Setujui/Tolak ke koordinator (Pak Tora),
+ *     info ke Torgas.
+ *  2. Koordinator Setujui     -> "Dalam Antrean", PDF dikirim ke reviewer bidang,
+ *                                tenggat review 14 hari.
+ *     Koordinator Tolak       -> "Ditolak", alasan (wajib) dikirim ke penulis.
+ *  3. Reviewer kirim hasil    -> "Menunggu Verifikasi", email Setujui/Tolak ke koordinator.
+ *  4. Koordinator Setujui     -> "Selesai" (layak) atau "Revisi Penulis" (perlu revisi),
+ *                                hasil dikirim ke penulis.
+ *     Koordinator Tolak       -> "Revisi Reviewer", alasan (wajib) dikirim ke reviewer.
+ *  5. Penulis unggah revisi   -> "Sedang Direview" lagi dengan kode pelacakan yang sama.
  *
- * Token tombol email dan catatan alur disimpan di Script Properties,
- * jadi struktur kolom Sheet tidak berubah.
+ *  Pengingat otomatis: jika koordinator atau reviewer belum merespons 3 hari,
+ *  email pengingat dikirim (koordinator cadangan ikut menerima).
+ *  Dijalankan oleh GitHub Actions setiap hari (?task=pengingat).
  * ============================================================================
  */
 
@@ -26,14 +29,21 @@ const SPREADSHEET_ID   = "1CNlEzqUcRUNjzsEKmAlXCw-HKLpoEVvoMF2dWVHXHFg";
 // 2. EMAIL SISTEM (TIDAK MENGIRIM KE fpik@unpad.ac.id)
 const EMAIL_TORGAS = "torgasblueenergy@gmail.com";
 
-// Email koordinator penyetuju (Pak Tora). Jika dikosongkan, sistem memakai
-// semua akun ber-role "admin" di tab Accounts. Jika tidak ada, dipakai EMAIL_TORGAS.
+// Koordinator utama (Pak Tora). Jika kosong: akun role "admin" pertama di tab Accounts.
 const EMAIL_APPROVER = "";
+// Koordinator cadangan. Jika kosong: akun role "cadangan" dan admin lain di tab Accounts.
+const EMAIL_BACKUP_APPROVER = "";
 
 // 3. IDENTITAS PENGIRIM & ALAMAT WEB
 const SENDER_NAME = "Clinic Manuscript FPIK Unpad";
 const WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzHNzbiKrz7EcXrRau_7ifQZXApXLS2QcreGctpNSCW6h3ZrBIYwPAERQzr4J2mpXOU/exec";
 const SITE_URL    = "https://torgasblueenergy-admin.github.io/aquascience-review/";
+
+// 4. ATURAN WAKTU
+const REVIEW_DAYS          = 14; // tenggat review sejak naskah dikirim ke reviewer
+const REVIEWER_REVISE_DAYS = 7;  // tenggat perbaikan hasil review setelah ditolak koordinator
+const REMINDER_DAYS        = 3;  // pengingat jika belum ada respons
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const SHEET_MANUSCRIPTS = "Manuscripts";
 const SHEET_ACCOUNTS    = "Accounts";
@@ -44,9 +54,40 @@ const STATUS = {
   REVIEW:   "Sedang Direview",
   VERIFY:   "Menunggu Verifikasi",
   REVISE:   "Revisi Reviewer",
+  AUTHOR:   "Revisi Penulis",
   DONE:     "Selesai",
   REJECTED: "Ditolak"
 };
+
+// Tahap tracker publik (1 sampai 5)
+const STEP_BY_STATUS = {
+  "Menunggu Persetujuan": 1,
+  "Ditolak": 1,
+  "Dalam Antrean": 2,
+  "Sedang Direview": 3,
+  "Revisi Reviewer": 3,
+  "Revisi Penulis": 3,
+  "Menunggu Verifikasi": 4,
+  "Selesai": 5
+};
+
+const VERDICT_LABEL = {
+  layak: "Layak dipublikasikan",
+  revisi: "Perlu revisi oleh penulis"
+};
+
+// Kolom tab Manuscripts (1-based). A sampai S kolom lama, T sampai AA kolom baru.
+const COL = {
+  ID: 1, DATE: 2, MONTH: 3, AUTHOR: 4, EMAIL: 5, AFF: 6, DOMAIN: 7, FIELD: 8, TITLE: 9,
+  FILENAME: 10, FILEID: 11, FILEURL: 12, STATUS: 13, STEP: 14, REVIEWER: 15,
+  REVNAME: 16, REVURL: 17, NOTES: 18, JOURNALS: 19,
+  STATUS_AT: 20, DEADLINE: 21, REVIEWER_EMAIL: 22, COORD_NOTE: 23,
+  ROUND: 24, LAST_REMIND: 25, VERDICT: 26, HISTORY: 27
+};
+const EXTRA_HEADERS = [
+  "Waktu_Status", "Tenggat_Review", "Email_Reviewer", "Catatan_Koordinator",
+  "Putaran_Review", "Pengingat_Terakhir", "Keputusan_Reviewer", "Riwayat"
+];
 
 // Palet warna website CLINIC MANUSCRIPT
 const C = {
@@ -106,28 +147,60 @@ function getAccountsList_() {
   return accounts;
 }
 
-/** Daftar penyetuju (Pak Tora). Mengembalikan [{name, email}] */
-function getApprovers_(accounts) {
-  if (EMAIL_APPROVER) {
-    const acc = (accounts || []).find((a) => a.email.toLowerCase() === EMAIL_APPROVER.toLowerCase());
-    return [{ name: acc ? acc.name : "", email: EMAIL_APPROVER }];
-  }
-  const admins = (accounts || []).filter((a) => a.role === "admin");
-  if (admins.length) return admins.map((a) => ({ name: a.name, email: a.email }));
-  return [{ name: "", email: EMAIL_TORGAS }];
+/**
+ * Koordinator penyetuju.
+ * primary = Pak Tora (menerima email persetujuan pertama).
+ * backup  = koordinator cadangan (ikut menerima email pengingat jika 3 hari belum ada respons).
+ */
+function getApproverSets_(accounts) {
+  accounts = accounts || [];
+  const findName = (email) => {
+    const acc = accounts.find((a) => a.email.toLowerCase() === String(email).toLowerCase());
+    return acc ? acc.name : "";
+  };
+  const admins = accounts.filter((a) => a.role === "admin").sort((a, b) => a.slot - b.slot);
+
+  let primary;
+  if (EMAIL_APPROVER) primary = { name: findName(EMAIL_APPROVER), email: EMAIL_APPROVER };
+  else if (admins.length) primary = { name: admins[0].name, email: admins[0].email };
+  else primary = { name: "", email: EMAIL_TORGAS };
+
+  const seen = {};
+  seen[primary.email.toLowerCase()] = true;
+  const backup = [];
+  const add = (name, email) => {
+    if (!email || seen[email.toLowerCase()]) return;
+    seen[email.toLowerCase()] = true;
+    backup.push({ name: name, email: email });
+  };
+  if (EMAIL_BACKUP_APPROVER) add(findName(EMAIL_BACKUP_APPROVER), EMAIL_BACKUP_APPROVER);
+  accounts.filter((a) => a.role === "cadangan").forEach((a) => add(a.name, a.email));
+  admins.forEach((a) => add(a.name, a.email));
+
+  return { primary: [primary], backup: backup };
 }
 
-function isApproverEmail_(email, approvers) {
-  return approvers.some((a) => a.email.toLowerCase() === String(email).toLowerCase());
+function isInList_(email, list) {
+  return list.some((a) => a.email.toLowerCase() === String(email).toLowerCase());
 }
 
-/** Reviewer yang cocok dengan jurusan dan bidang kajian naskah */
 function getFieldReviewers_(accounts, domain, studyField) {
   return accounts.filter((acc) =>
     acc.role === "reviewer" &&
     acc.specialty.toLowerCase() === String(domain).toLowerCase() &&
     acc.expertise.toLowerCase() === String(studyField).toLowerCase()
   );
+}
+
+/** Reviewer yang menangani naskah: email tersimpan, nama, atau semua reviewer bidang */
+function getAssignedReviewers_(accounts, rec) {
+  if (rec.reviewerEmail) {
+    const acc = accounts.find((a) => a.email.toLowerCase() === rec.reviewerEmail.toLowerCase());
+    return [{ name: acc ? acc.name : rec.reviewerName, email: rec.reviewerEmail }];
+  }
+  const byName = accounts.filter((a) => a.name && a.name.toLowerCase() === String(rec.reviewerName).toLowerCase());
+  const pool = byName.length ? byName : getFieldReviewers_(accounts, rec.domain, rec.studyField);
+  return pool.map((a) => ({ name: a.name, email: a.email }));
 }
 
 function driveIdFromUrl_(url) {
@@ -158,25 +231,40 @@ function parseJournals_(raw) {
   }
 }
 
+function toDate_(v) {
+  if (!v) return null;
+  const d = v instanceof Date ? v : new Date(v);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function fmtDate_(d) {
+  d = toDate_(d);
+  return d ? Utilities.formatDate(d, "Asia/Jakarta", "dd MMM yyyy") : "";
+}
+
+function fmtDateTime_(d) {
+  d = toDate_(d);
+  return d ? Utilities.formatDate(d, "Asia/Jakarta", "dd MMM yyyy HH:mm") : "";
+}
+
+function addDays_(days) {
+  return new Date(Date.now() + days * DAY_MS);
+}
+
+function deadlineText_(d) {
+  d = toDate_(d);
+  if (!d) return "";
+  const left = Math.ceil((d.getTime() - Date.now()) / DAY_MS);
+  if (left > 0) return `${fmtDate_(d)} (${left} hari lagi)`;
+  if (left === 0) return `${fmtDate_(d)} (hari ini)`;
+  return `${fmtDate_(d)} (terlambat ${-left} hari)`;
+}
+
 /**
  * ============================================================================
- * CATATAN ALUR (SCRIPT PROPERTIES) & TOKEN TOMBOL EMAIL
+ * TOKEN TOMBOL EMAIL
  * ============================================================================
  */
-function getMeta_(id) {
-  const raw = PropertiesService.getScriptProperties().getProperty("META_" + id);
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw) || {};
-  } catch (e) {
-    return {};
-  }
-}
-
-function setMeta_(id, meta) {
-  PropertiesService.getScriptProperties().setProperty("META_" + id, JSON.stringify(meta));
-}
-
 function getSecret_() {
   const props = PropertiesService.getScriptProperties();
   let secret = props.getProperty("APPROVAL_SECRET");
@@ -197,134 +285,8 @@ function decisionUrl_(id, stage, round, decision) {
   return `${WEB_APP_URL}?page=keputusan&id=${encodeURIComponent(id)}&stage=${stage}&r=${round}&d=${decision}&t=${t}`;
 }
 
-/**
- * ============================================================================
- * TEMPLATE EMAIL HTML (gaya kartu notifikasi, palet website)
- * ============================================================================
- * opt = {
- *   preheader, badge: {text, color}, title, greeting, paragraphs: [],
- *   rows: [[label, value]], blocks: [{title, html, text, accent}],
- *   buttons: [{label, url, color}], buttonNote, footnote
- * }
- */
-function renderEmailHtml_(opt) {
-  const rowsHtml = (opt.rows || []).map(([k, v]) =>
-    `<tr><td style="padding:8px 16px 8px 0;color:${C.muted};font-size:13px;white-space:nowrap;vertical-align:top;width:130px">${esc_(k)}</td>` +
-    `<td style="padding:8px 0;color:${C.ink};font-size:13px;font-weight:600;line-height:1.5">${esc_(v)}</td></tr>`
-  ).join("");
-
-  const blocksHtml = (opt.blocks || []).map((b) =>
-    `<div style="margin:18px 0 0;padding:14px 16px;background:${C.soft};border-left:4px solid ${b.accent || C.blue}">` +
-    `<div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:${C.navy};margin:0 0 6px">${esc_(b.title)}</div>` +
-    `<div style="font-size:13px;color:${C.text};line-height:1.6">${b.html}</div></div>`
-  ).join("");
-
-  const buttonsHtml = (opt.buttons || []).length
-    ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:24px 0 0"><tr>` +
-      opt.buttons.map((btn) =>
-        `<td style="padding:0 10px 10px 0"><a href="${esc_(btn.url)}" target="_blank" ` +
-        `style="display:inline-block;background:${btn.color || C.navy};color:#ffffff;text-decoration:none;font-size:14px;font-weight:700;padding:12px 26px;border-radius:8px">${esc_(btn.label)}</a></td>`
-      ).join("") + `</tr></table>` +
-      (opt.buttonNote ? `<p style="margin:4px 0 0;font-size:12px;color:${C.muted};line-height:1.5">${esc_(opt.buttonNote)}</p>` : "")
-    : "";
-
-  const badgeHtml = opt.badge
-    ? `<span style="display:inline-block;margin:0 0 12px;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:.5px;background:${opt.badge.color || C.blue};color:#ffffff">${esc_(opt.badge.text)}</span>`
-    : "";
-
-  const parasHtml = (opt.paragraphs || []).map((p) =>
-    `<p style="margin:0 0 14px;font-size:14px;color:${C.text};line-height:1.65">${p}</p>`
-  ).join("");
-
-  return `<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc_(opt.title)}</title></head>` +
-    `<body style="margin:0;padding:0;background:${C.bg}">` +
-    `<div style="display:none;max-height:0;overflow:hidden;opacity:0">${esc_(opt.preheader || "")}</div>` +
-    `<div style="font-family:Arial,Helvetica,sans-serif;background:${C.bg};padding:24px 12px">` +
-    `<div style="max-width:620px;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid ${C.line}">` +
-      `<div style="background:${C.navy};padding:20px 28px;border-bottom:4px solid ${C.blue}">` +
-        `<div style="color:#ffffff;font-size:18px;font-weight:800;letter-spacing:.5px">CLINIC MANUSCRIPT</div>` +
-        `<div style="color:${C.sky};font-size:11px;font-weight:700;letter-spacing:2px">FPIK UNPAD x TORGAS BLUE ENERGY</div>` +
-      `</div>` +
-      `<div style="padding:26px 28px">` +
-        badgeHtml +
-        `<h2 style="margin:0 0 12px;font-size:19px;color:${C.navy}">${esc_(opt.title)}</h2>` +
-        (opt.greeting ? `<p style="margin:0 0 14px;font-size:14px;color:${C.text};line-height:1.6">${opt.greeting}</p>` : "") +
-        parasHtml +
-        (rowsHtml ? `<table role="presentation" style="width:100%;border-collapse:collapse;border-top:1px solid ${C.line};border-bottom:1px solid ${C.line};margin:6px 0 0">${rowsHtml}</table>` : "") +
-        blocksHtml +
-        buttonsHtml +
-        (opt.footnote ? `<p style="margin:20px 0 0;font-size:12px;color:${C.muted};line-height:1.6">${opt.footnote}</p>` : "") +
-      `</div>` +
-      `<div style="padding:16px 28px;background:#f8fafc;border-top:1px solid ${C.line};font-size:11px;color:#94a3b8;line-height:1.6">` +
-        `Clinic Manuscript FPIK Universitas Padjadjaran bersama Torgas Blue Energy Laboratory<br>` +
-        `Pertanyaan: balas email ini atau hubungi ${EMAIL_TORGAS} &nbsp;|&nbsp; <a href="${SITE_URL}" style="color:${C.blue};text-decoration:none">Website Clinic Manuscript</a>` +
-      `</div>` +
-    `</div></div></body></html>`;
-}
-
-function stripTags_(html) {
-  return String(html || "")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|tr)>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function renderEmailText_(opt) {
-  const lines = ["CLINIC MANUSCRIPT | FPIK UNPAD x TORGAS BLUE ENERGY", "", opt.title, ""];
-  if (opt.greeting) lines.push(stripTags_(opt.greeting), "");
-  (opt.paragraphs || []).forEach((p) => lines.push(stripTags_(p), ""));
-  (opt.rows || []).forEach(([k, v]) => lines.push(`${k}: ${v}`));
-  if ((opt.rows || []).length) lines.push("");
-  (opt.blocks || []).forEach((b) => lines.push(String(b.title).toUpperCase(), b.text != null ? b.text : stripTags_(b.html), ""));
-  (opt.buttons || []).forEach((btn) => lines.push(`${btn.label}: ${btn.url}`));
-  if ((opt.buttons || []).length) lines.push("");
-  if (opt.buttonNote) lines.push(opt.buttonNote, "");
-  if (opt.footnote) lines.push(stripTags_(opt.footnote), "");
-  lines.push("Clinic Manuscript FPIK Universitas Padjadjaran bersama Torgas Blue Energy Laboratory");
-  lines.push(`Website: ${SITE_URL}`);
-  return lines.join("\n");
-}
-
-function sendEmail_(to, subject, opt, attachments) {
-  const recipients = Array.isArray(to) ? to.filter(Boolean).join(",") : to;
-  if (!recipients) return;
-  const mail = {
-    to: recipients,
-    subject: subject,
-    name: SENDER_NAME,
-    replyTo: EMAIL_TORGAS,
-    body: renderEmailText_(opt),
-    htmlBody: renderEmailHtml_(opt)
-  };
-  if (attachments && attachments.length) mail.attachments = attachments;
-  MailApp.sendEmail(mail);
-}
-
-function journalsHtml_(journals) {
-  if (!journals.length) return "Tidak ada rekomendasi jurnal yang dicantumkan.";
-  return journals.map((j, i) =>
-    `<div style="margin:0 0 10px"><b>${i + 1}. ${esc_(j.name)}</b> <span style="color:${C.blue};font-weight:700">(${esc_(j.index)})</span><br>` +
-    (j.url ? `<a href="${esc_(j.url)}" style="color:${C.blue}">${esc_(j.url)}</a><br>` : "") +
-    (j.reason ? `<span style="color:${C.muted}">${esc_(j.reason)}</span>` : "") +
-    `</div>`
-  ).join("");
-}
-
-function journalsText_(journals) {
-  if (!journals.length) return "Tidak ada rekomendasi jurnal yang dicantumkan.";
-  return journals.map((j, i) => `${i + 1}. ${j.name} (${j.index})\n   ${j.url || "-"}\n   ${j.reason || ""}`).join("\n");
-}
-
-function multiline_(s) {
-  return esc_(s).replace(/\n/g, "<br>");
+function trackerUrl_(id) {
+  return `${SITE_URL}?lacak=${encodeURIComponent(id)}`;
 }
 
 /**
@@ -333,7 +295,21 @@ function multiline_(s) {
  * ============================================================================
  */
 function getManuscriptSheet_() {
-  return SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_MANUSCRIPTS);
+  const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_MANUSCRIPTS);
+  ensureExtraHeaders_(sheet);
+  return sheet;
+}
+
+/** Menambah judul kolom baru (T sampai AA) jika belum ada. Data lama tidak diubah. */
+function ensureExtraHeaders_(sheet) {
+  const range = sheet.getRange(1, COL.STATUS_AT, 1, EXTRA_HEADERS.length);
+  const current = range.getValues()[0];
+  if (current.some((v, i) => String(v) !== EXTRA_HEADERS[i])) {
+    if (sheet.getMaxColumns() < COL.HISTORY) {
+      sheet.insertColumnsAfter(sheet.getMaxColumns(), COL.HISTORY - sheet.getMaxColumns());
+    }
+    range.setValues([EXTRA_HEADERS]);
+  }
 }
 
 function findRow_(sheet, id) {
@@ -346,60 +322,110 @@ function findRow_(sheet, id) {
   return null;
 }
 
+function cell_(row, col) {
+  const v = row[col - 1];
+  return v == null ? "" : v;
+}
+
+/** Catatan versi sebelumnya (sebelum kolom baru ada) tersimpan di Script Properties */
+let LEGACY_PROPS_ = null;
+function legacyMeta_(id) {
+  if (!LEGACY_PROPS_) LEGACY_PROPS_ = PropertiesService.getScriptProperties().getProperties() || {};
+  const raw = LEGACY_PROPS_["META_" + id];
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw) || {};
+  } catch (e) {
+    return {};
+  }
+}
+
 function rowToRecord_(row) {
+  const id = String(cell_(row, COL.ID));
+  const needLegacy = !cell_(row, COL.REVIEWER_EMAIL) || cell_(row, COL.ROUND) === "" || !cell_(row, COL.COORD_NOTE);
+  const legacy = needLegacy ? legacyMeta_(id) : {};
   return {
-    id: String(row[0]),
-    date: String(row[1] || ""),
-    monthFolder: String(row[2] || ""),
-    authorName: String(row[3] || ""),
-    authorEmail: String(row[4] || ""),
-    affiliation: String(row[5] || ""),
-    domain: String(row[6] || ""),
-    studyField: String(row[7] || ""),
-    title: String(row[8] || ""),
-    originalFileName: String(row[9] || ""),
-    originalFileId: String(row[10] || ""),
-    status: String(row[12] || ""),
-    reviewerName: String(row[14] || ""),
-    revisedFileName: String(row[15] || ""),
-    revisedFileUrl: String(row[16] || ""),
-    reviewNotes: String(row[17] || ""),
-    journals: parseJournals_(row[18])
+    id: id,
+    date: String(cell_(row, COL.DATE)),
+    monthFolder: String(cell_(row, COL.MONTH)),
+    authorName: String(cell_(row, COL.AUTHOR)),
+    authorEmail: String(cell_(row, COL.EMAIL)),
+    affiliation: String(cell_(row, COL.AFF)),
+    domain: String(cell_(row, COL.DOMAIN)),
+    studyField: String(cell_(row, COL.FIELD)),
+    title: String(cell_(row, COL.TITLE)),
+    originalFileName: String(cell_(row, COL.FILENAME)),
+    originalFileId: String(cell_(row, COL.FILEID)),
+    originalFileUrl: String(cell_(row, COL.FILEURL)),
+    status: String(cell_(row, COL.STATUS)),
+    reviewerName: String(cell_(row, COL.REVIEWER)),
+    revisedFileName: String(cell_(row, COL.REVNAME)),
+    revisedFileUrl: String(cell_(row, COL.REVURL)),
+    reviewNotes: String(cell_(row, COL.NOTES)),
+    journals: parseJournals_(cell_(row, COL.JOURNALS)),
+    statusAt: toDate_(cell_(row, COL.STATUS_AT)),
+    deadline: toDate_(cell_(row, COL.DEADLINE)),
+    reviewerEmail: String(cell_(row, COL.REVIEWER_EMAIL) || legacy.reviewerEmail || ""),
+    coordNote: String(cell_(row, COL.COORD_NOTE) || legacy.note || ""),
+    round: Number(cell_(row, COL.ROUND) !== "" ? cell_(row, COL.ROUND) : legacy.round) || 0,
+    lastRemind: toDate_(cell_(row, COL.LAST_REMIND)),
+    verdict: String(cell_(row, COL.VERDICT) || ""),
+    history: String(cell_(row, COL.HISTORY) || "")
   };
 }
 
-function setStatus_(sheet, rowNum, status, step) {
-  sheet.getRange(rowNum, 13).setValue(status);
-  sheet.getRange(rowNum, 14).setValue(step);
+/** Menulis beberapa kolom sekaligus: values = {COL_NUMBER: value} */
+function setCells_(sheet, rowNum, values) {
+  Object.keys(values).forEach((col) => {
+    sheet.getRange(rowNum, Number(col)).setValue(values[col]);
+  });
+}
+
+/** Ubah status + catat waktu + riwayat */
+function updateStatus_(sheet, rowNum, rec, status, extra, historyText) {
+  const values = {};
+  values[COL.STATUS] = status;
+  values[COL.STEP] = STEP_BY_STATUS[status] || 1;
+  values[COL.STATUS_AT] = new Date();
+  values[COL.LAST_REMIND] = "";
+  if (historyText) {
+    const line = `[${fmtDateTime_(new Date())}] ${historyText}`;
+    values[COL.HISTORY] = (rec.history ? rec.history + "\n" : "") + line;
+    if (values[COL.HISTORY].length > 45000) values[COL.HISTORY] = values[COL.HISTORY].slice(-45000);
+  }
+  Object.assign(values, extra || {});
+  setCells_(sheet, rowNum, values);
 }
 
 function mapRowToManuscript_(row, includeSensitive) {
+  const rec = rowToRecord_(row);
+  const status = rec.status || STATUS.QUEUE;
   const baseData = {
-    id: String(row[0] || ""),
-    date: String(row[1] || ""),
-    monthFolder: String(row[2] || ""),
-    authorName: String(row[3] || ""),
-    domain: String(row[6] || ""),
-    studyField: String(row[7] || ""),
-    status: String(row[12] || STATUS.QUEUE),
-    progressStep: Number(row[13]) || 2,
-    reviewerName: String(row[14] || "Menunggu Penugasan Reviewer"),
-    reviewNotes: String(row[17] || ""),
-    recommendedJournals: parseJournals_(row[18])
+    id: rec.id,
+    date: rec.date,
+    monthFolder: rec.monthFolder,
+    authorName: rec.authorName,
+    domain: rec.domain,
+    studyField: rec.studyField,
+    status: status,
+    progressStep: STEP_BY_STATUS[status] || Number(cell_(row, COL.STEP)) || 1,
+    reviewerName: rec.reviewerName || "Menunggu Penugasan Reviewer",
+    reviewNotes: rec.reviewNotes,
+    recommendedJournals: rec.journals,
+    reviewDeadline: rec.deadline ? rec.deadline.toISOString() : "",
+    reviewerVerdict: rec.verdict
   };
 
   if (includeSensitive) {
-    baseData.authorEmail = String(row[4] || "");
-    baseData.affiliation = String(row[5] || "");
-    baseData.title = String(row[8] || "");
-    baseData.originalFileName = String(row[9] || "");
-    baseData.originalFileId = String(row[10] || "");
-    baseData.originalFileUrl = String(row[11] || "");
-    baseData.revisedFileName = String(row[15] || "");
-    baseData.revisedFileUrl = String(row[16] || "");
-    if (baseData.status === STATUS.REVISE || baseData.status === STATUS.REJECTED) {
-      baseData.approvalNote = String(getMeta_(baseData.id).note || "");
-    }
+    baseData.authorEmail = rec.authorEmail;
+    baseData.affiliation = rec.affiliation;
+    baseData.title = rec.title;
+    baseData.originalFileName = rec.originalFileName;
+    baseData.originalFileId = rec.originalFileId;
+    baseData.originalFileUrl = rec.originalFileUrl;
+    baseData.revisedFileName = rec.revisedFileName;
+    baseData.revisedFileUrl = rec.revisedFileUrl;
+    baseData.approvalNote = rec.coordNote;
   }
 
   return baseData;
@@ -408,14 +434,22 @@ function mapRowToManuscript_(row, includeSensitive) {
 /**
  * ============================================================================
  * ENDPOINT GET
- *  - tanpa parameter: data antrean publik (JSON) untuk website
- *  - ?page=keputusan: halaman Setujui/Tolak untuk koordinator
+ *  - tanpa parameter : data antrean publik (JSON) untuk website
+ *  - ?page=keputusan : halaman Setujui/Tolak untuk koordinator
+ *  - ?task=pengingat : jalankan pengingat otomatis (dipanggil GitHub Actions harian)
  * ============================================================================
  */
 function doGet(e) {
   const params = (e && e.parameter) || {};
   if (params.page === "keputusan") {
     return renderDecisionPage_(params);
+  }
+  if (params.task === "pengingat") {
+    try {
+      return createJsonResponse_(Object.assign({ success: true }, runReminders_(true)));
+    } catch (err) {
+      return createJsonResponse_({ success: false, message: err.toString() });
+    }
   }
 
   try {
@@ -426,6 +460,13 @@ function doGet(e) {
     for (let i = 1; i < data.length; i++) {
       if (!data[i][0]) continue;
       publicList.push(mapRowToManuscript_(data[i], false));
+    }
+
+    // Cadangan jika jadwal harian GitHub Actions tidak berjalan
+    try {
+      runReminders_(false);
+    } catch (e2) {
+      // abaikan, data publik tetap dikirim
     }
 
     return createJsonResponse_({ success: true, manuscripts: publicList });
@@ -440,7 +481,7 @@ function doGet(e) {
 /**
  * ============================================================================
  * HALAMAN KEPUTUSAN KOORDINATOR (dibuka dari tombol di email)
- * Membuka link saja tidak mengubah apa pun. Keputusan baru tersimpan setelah
+ * Membuka link saja tidak mengubah apa pun. Keputusan tersimpan setelah
  * koordinator menekan tombol konfirmasi di halaman ini.
  * ============================================================================
  */
@@ -467,7 +508,7 @@ function validateDecisionRequest_(id, stage, round, token) {
       rec: rec
     };
   }
-  if (stage === "review" && (Number(round) || 0) !== (Number(getMeta_(id).round) || 0)) {
+  if (stage === "review" && (Number(round) || 0) !== rec.round) {
     return {
       ok: false,
       done: true,
@@ -490,11 +531,11 @@ function renderDecisionPage_(p) {
   }
 
   const stageLabel = stage === "review" ? "Verifikasi Hasil Review" : "Persetujuan Manuskrip Baru";
+  const head = `<div class="head"><div class="brand">CLINIC MANUSCRIPT</div><div class="sub">FPIK UNPAD x TORGAS BLUE ENERGY</div></div>`;
   let body = "";
 
   if (!check.ok) {
-    body = `<div class="card"><div class="head"><div class="brand">CLINIC MANUSCRIPT</div><div class="sub">FPIK UNPAD x TORGAS BLUE ENERGY</div></div>` +
-      `<div class="pad"><h2>${esc_(stageLabel)}</h2><div class="info">${esc_(check.message)}</div>` +
+    body = `<div class="card">${head}<div class="pad"><h2>${esc_(stageLabel)}</h2><div class="info">${esc_(check.message)}</div>` +
       `<p class="muted">Halaman ini boleh ditutup.</p></div></div>`;
   } else {
     const r = check.rec;
@@ -504,12 +545,16 @@ function renderDecisionPage_(p) {
       ["Penulis", `${r.authorName} (${r.affiliation})`],
       ["Bidang", `${r.domain}, ${r.studyField}`]
     ];
-    if (stage === "review") rows.push(["Reviewer", r.reviewerName]);
+    if (stage === "review") {
+      rows.push(["Reviewer", r.reviewerName]);
+      rows.push(["Keputusan reviewer", VERDICT_LABEL[r.verdict] || "Layak dipublikasikan"]);
+      if (r.deadline) rows.push(["Tenggat review", deadlineText_(r.deadline)]);
+    }
 
     let detail = "";
     const origUrl = driveViewUrl_(r.originalFileId);
     if (stage === "submission") {
-      detail = origUrl ? `<p><a class="link" href="${esc_(origUrl)}" target="_blank">Buka PDF manuskrip asli</a></p>` : "";
+      detail = origUrl ? `<p><a class="link" href="${esc_(origUrl)}" target="_blank">Buka PDF manuskrip</a></p>` : "";
     } else {
       const revUrl = driveViewUrl_(driveIdFromUrl_(r.revisedFileUrl));
       detail =
@@ -517,31 +562,31 @@ function renderDecisionPage_(p) {
         `<div class="block"><div class="bt">Rekomendasi publikasi</div>${journalsHtml_(r.journals)}</div>` +
         `<p>` +
         (revUrl ? `<a class="link" href="${esc_(revUrl)}" target="_blank">Buka PDF hasil koreksi reviewer</a> &nbsp; ` : "") +
-        (origUrl ? `<a class="link" href="${esc_(origUrl)}" target="_blank">Buka PDF asli</a>` : "") +
+        (origUrl ? `<a class="link" href="${esc_(origUrl)}" target="_blank">Buka PDF naskah penulis</a>` : "") +
         `</p>`;
     }
 
-    const reasonRequired = stage === "review";
     const rejectHint = stage === "review"
-      ? "Alasan penolakan wajib diisi. Alasan ini dikirim ke reviewer agar hasil review diperbaiki."
-      : "Alasan akan disampaikan kepada penulis (opsional, tetapi disarankan).";
+      ? "Alasan wajib diisi dan akan dikirim ke reviewer agar hasil review diperbaiki."
+      : "Alasan wajib diisi dan akan dikirim ke penulis.";
     const approveHint = stage === "review"
-      ? "Jika disetujui, file koreksi dan rekomendasi jurnal langsung dikirim ke email penulis."
-      : "Jika disetujui, manuskrip langsung dikirim ke reviewer sesuai bidang kajiannya.";
+      ? (r.verdict === "revisi"
+        ? "Jika disetujui, hasil review dikirim ke penulis dan penulis diminta mengunggah naskah revisi dengan kode pelacakan yang sama."
+        : "Jika disetujui, file koreksi dan rekomendasi jurnal langsung dikirim ke email penulis.")
+      : `Jika disetujui, manuskrip langsung dikirim ke reviewer sesuai bidang kajiannya dengan tenggat ${REVIEW_DAYS} hari.`;
 
     body =
-      `<div class="card"><div class="head"><div class="brand">CLINIC MANUSCRIPT</div><div class="sub">FPIK UNPAD x TORGAS BLUE ENERGY</div></div>` +
-      `<div class="pad" id="main"><h2>${esc_(stageLabel)}</h2>` +
+      `<div class="card">${head}<div class="pad" id="main"><h2>${esc_(stageLabel)}</h2>` +
       `<table>${rows.map(([k, v]) => `<tr><td class="k">${esc_(k)}</td><td class="v">${esc_(v)}</td></tr>`).join("")}</table>` +
       detail +
       `<div class="tabs"><button type="button" id="tabA" onclick="pick('approve')">Setujui</button><button type="button" id="tabR" onclick="pick('reject')">Tolak</button></div>` +
       `<div id="paneA"><p class="muted">${esc_(approveHint)}</p><button class="go green" id="btnA" onclick="send('approve')">Ya, setujui</button></div>` +
-      `<div id="paneR"><label for="reason">Alasan penolakan${reasonRequired ? " (wajib)" : ""}</label>` +
+      `<div id="paneR"><label for="reason">Alasan penolakan (wajib)</label>` +
       `<textarea id="reason" rows="5" placeholder="Tuliskan alasan penolakan..."></textarea>` +
       `<p class="muted">${esc_(rejectHint)}</p><button class="go red" id="btnR" onclick="send('reject')">Kirim penolakan</button></div>` +
       `<div id="msg"></div></div></div>` +
       `<script>
-        var REQ = ${JSON.stringify({ id: r.id, stage: stage, round: round, token: String(p.t || ""), reasonRequired: reasonRequired })};
+        var REQ = ${JSON.stringify({ id: r.id, stage: stage, round: round, token: String(p.t || "") })};
         function pick(d){
           document.getElementById('paneA').style.display = d==='approve'?'block':'none';
           document.getElementById('paneR').style.display = d==='reject'?'block':'none';
@@ -551,7 +596,7 @@ function renderDecisionPage_(p) {
         function show(html, cls){ var m=document.getElementById('msg'); m.className=cls; m.innerHTML=html; }
         function send(d){
           var reason = document.getElementById('reason').value.trim();
-          if (d==='reject' && REQ.reasonRequired && !reason){ show('Mohon isi alasan penolakan terlebih dahulu.','err'); return; }
+          if (d==='reject' && !reason){ show('Mohon isi alasan penolakan terlebih dahulu.','err'); return; }
           var bA=document.getElementById('btnA'), bR=document.getElementById('btnR');
           bA.disabled=true; bR.disabled=true; show('Memproses...','info');
           google.script.run
@@ -574,7 +619,7 @@ function renderDecisionPage_(p) {
     `.brand{color:#fff;font-weight:800;font-size:18px;letter-spacing:.5px}.sub{color:${C.sky};font-size:11px;font-weight:700;letter-spacing:2px}` +
     `.pad{padding:22px 24px}h2{color:${C.navy};margin:0 0 14px;font-size:20px}` +
     `table{width:100%;border-collapse:collapse;border-top:1px solid ${C.line};border-bottom:1px solid ${C.line};margin-bottom:12px}` +
-    `td{padding:8px 0;font-size:13px;vertical-align:top}.k{color:${C.muted};width:90px;padding-right:12px}.v{color:${C.ink};font-weight:600}` +
+    `td{padding:8px 0;font-size:13px;vertical-align:top}.k{color:${C.muted};width:130px;padding-right:12px}.v{color:${C.ink};font-weight:600}` +
     `.block{background:${C.soft};border-left:4px solid ${C.blue};padding:12px 14px;margin:12px 0;font-size:13px;line-height:1.6}` +
     `.bt{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:${C.navy};margin-bottom:6px}` +
     `a{color:${C.blue}}.link{font-size:13px;font-weight:700}` +
@@ -608,24 +653,23 @@ function processDecision(req) {
     const check = validateDecisionRequest_(String(req.id || ""), String(req.stage || ""), Number(req.round) || 0, String(req.token || ""));
     if (!check.ok) return { ok: false, message: check.message };
 
-    if (req.stage === "review" && decision === "reject" && !reason) {
+    if (decision === "reject" && !reason) {
       return { ok: false, message: "Alasan penolakan wajib diisi." };
     }
 
     const { sheet, rowNum, rec } = check;
     const accounts = getAccountsList_();
-    const meta = getMeta_(rec.id);
-    const now = Utilities.formatDate(new Date(), "Asia/Jakarta", "dd MMM yyyy HH:mm");
-    meta.history = (meta.history || []).slice(-20);
-    meta.history.push({ at: now, stage: req.stage, decision: decision, reason: reason });
 
     // ---------------- TAHAP 1: PERSETUJUAN MANUSKRIP BARU ----------------
     if (req.stage === "submission") {
       if (decision === "approve") {
-        setStatus_(sheet, rowNum, STATUS.QUEUE, 2);
-        sheet.getRange(rowNum, 15).setValue("Menunggu Penugasan Reviewer");
-        meta.note = "";
-        setMeta_(rec.id, meta);
+        const deadline = addDays_(REVIEW_DAYS);
+        const extra = {};
+        extra[COL.REVIEWER] = "Menunggu Penugasan Reviewer";
+        extra[COL.DEADLINE] = deadline;
+        extra[COL.COORD_NOTE] = "";
+        updateStatus_(sheet, rowNum, rec, STATUS.QUEUE, extra, "Disetujui koordinator, dikirim ke reviewer bidang");
+        rec.deadline = deadline;
 
         const reviewers = getFieldReviewers_(accounts, rec.domain, rec.studyField);
         if (!reviewers.length) {
@@ -634,19 +678,19 @@ function processDecision(req) {
             message: `Manuskrip ${esc_(rec.id)} disetujui, tetapi belum ada reviewer terdaftar untuk bidang ${esc_(rec.domain)}, ${esc_(rec.studyField)}. Tambahkan reviewer di tab Accounts, naskah tetap tersedia di Portal Reviewer.`
           };
         }
-        sendReviewerAssignment_(rec, reviewers);
+        sendReviewerAssignment_(rec, reviewers, false);
         return {
           ok: true,
-          message: `Manuskrip ${esc_(rec.id)} disetujui dan sudah dikirim ke ${reviewers.length} reviewer bidang ${esc_(rec.studyField)}.`
+          message: `Manuskrip ${esc_(rec.id)} disetujui dan sudah dikirim ke ${reviewers.length} reviewer bidang ${esc_(rec.studyField)}. Tenggat review: ${esc_(fmtDate_(deadline))}.`
         };
       }
 
-      setStatus_(sheet, rowNum, STATUS.REJECTED, 1);
-      sheet.getRange(rowNum, 15).setValue("-");
-      meta.note = reason;
-      setMeta_(rec.id, meta);
+      const extra = {};
+      extra[COL.REVIEWER] = "-";
+      extra[COL.COORD_NOTE] = reason;
+      updateStatus_(sheet, rowNum, rec, STATUS.REJECTED, extra, `Ditolak koordinator: ${reason}`);
 
-      const opt = {
+      sendEmail_(rec.authorEmail, `Informasi pengajuan manuskrip ${rec.id}`, {
         preheader: `Informasi pengajuan manuskrip ${rec.id}`,
         badge: { text: "TIDAK DAPAT DIPROSES", color: C.orange },
         title: "Pengajuan manuskrip belum dapat diproses",
@@ -655,58 +699,70 @@ function processDecision(req) {
           "Terima kasih telah mengajukan manuskrip ke Clinic Manuscript FPIK Unpad. Setelah pemeriksaan awal oleh koordinator, pengajuan berikut belum dapat kami lanjutkan ke tahap review."
         ],
         rows: [["Kode pelacakan", rec.id], ["Judul", rec.title], ["Bidang", `${rec.domain}, ${rec.studyField}`]],
-        blocks: reason ? [{ title: "Catatan koordinator", html: multiline_(reason), text: reason, accent: C.orange }] : [],
-        footnote: "Anda dapat memperbaiki naskah lalu mengajukannya kembali melalui website. Silakan balas email ini jika ada pertanyaan."
-      };
-      sendEmail_(rec.authorEmail, `Informasi pengajuan manuskrip ${rec.id}`, opt);
-      return { ok: true, message: `Manuskrip ${esc_(rec.id)} ditolak. Penulis sudah diberi tahu melalui email.` };
+        blocks: [{ title: "Alasan dari koordinator", html: multiline_(reason), text: reason, accent: C.orange }],
+        footnote: "Anda dapat memperbaiki naskah sesuai catatan di atas lalu mengajukannya kembali melalui website. Silakan balas email ini jika ada pertanyaan."
+      });
+      return { ok: true, message: `Manuskrip ${esc_(rec.id)} ditolak. Alasan sudah dikirim ke email penulis.` };
     }
 
     // ---------------- TAHAP 2: VERIFIKASI HASIL REVIEW ----------------
     if (decision === "approve") {
-      setStatus_(sheet, rowNum, STATUS.DONE, 4);
-      meta.note = "";
-      setMeta_(rec.id, meta);
-      sendFinalResultToAuthor_(rec);
+      const needsAuthorRevision = rec.verdict === "revisi";
+      const extra = {};
+      extra[COL.COORD_NOTE] = "";
+      if (needsAuthorRevision) extra[COL.DEADLINE] = "";
+      updateStatus_(sheet, rowNum, rec,
+        needsAuthorRevision ? STATUS.AUTHOR : STATUS.DONE, extra,
+        needsAuthorRevision ? "Hasil review disetujui, penulis diminta merevisi naskah" : "Hasil review disetujui dan dikirim ke penulis");
+      sendFinalResultToAuthor_(rec, needsAuthorRevision);
 
-      const approvers = getApprovers_(accounts);
-      if (!isApproverEmail_(EMAIL_TORGAS, approvers)) {
-        sendEmail_(EMAIL_TORGAS, `Review selesai dan terkirim ke penulis: ${rec.id}`, {
+      const sets = getApproverSets_(accounts);
+      if (!isInList_(EMAIL_TORGAS, sets.primary)) {
+        sendEmail_(EMAIL_TORGAS, `Hasil review terkirim ke penulis: ${rec.id}`, {
           preheader: `Hasil review ${rec.id} sudah dikirim ke penulis`,
-          badge: { text: "SELESAI", color: C.green },
+          badge: needsAuthorRevision ? { text: "REVISI PENULIS", color: C.orange } : { text: "SELESAI", color: C.green },
           title: "Hasil review sudah dikirim ke penulis",
-          paragraphs: ["Koordinator telah menyetujui hasil review berikut, dan file koreksi beserta rekomendasi jurnal sudah dikirim ke email penulis."],
+          paragraphs: [needsAuthorRevision
+            ? "Koordinator menyetujui hasil review berikut. Penulis diminta merevisi naskah dan mengunggahnya kembali dengan kode pelacakan yang sama."
+            : "Koordinator menyetujui hasil review berikut, dan file koreksi beserta rekomendasi jurnal sudah dikirim ke email penulis."],
           rows: [
             ["Kode pelacakan", rec.id],
             ["Penulis", `${rec.authorName} (${rec.authorEmail})`],
             ["Bidang", `${rec.domain}, ${rec.studyField}`],
             ["Judul", rec.title],
-            ["Reviewer", rec.reviewerName]
+            ["Reviewer", rec.reviewerName],
+            ["Keputusan reviewer", VERDICT_LABEL[rec.verdict] || VERDICT_LABEL.layak]
           ],
           blocks: [{ title: "Rekomendasi jurnal", html: journalsHtml_(rec.journals), text: journalsText_(rec.journals) }]
         });
       }
-      return { ok: true, message: `Hasil review ${esc_(rec.id)} disetujui dan sudah dikirim ke email penulis (${esc_(rec.authorEmail)}).` };
+      return {
+        ok: true,
+        message: needsAuthorRevision
+          ? `Hasil review ${esc_(rec.id)} disetujui. Penulis sudah diberi tahu untuk merevisi naskah dan mengunggahnya kembali.`
+          : `Hasil review ${esc_(rec.id)} disetujui dan sudah dikirim ke email penulis (${esc_(rec.authorEmail)}).`
+      };
     }
 
-    setStatus_(sheet, rowNum, STATUS.REVISE, 3);
-    meta.note = reason;
-    setMeta_(rec.id, meta);
+    const newDeadline = addDays_(REVIEWER_REVISE_DAYS);
+    const extra = {};
+    extra[COL.COORD_NOTE] = reason;
+    extra[COL.DEADLINE] = newDeadline;
+    updateStatus_(sheet, rowNum, rec, STATUS.REVISE, extra, `Hasil review ditolak koordinator: ${reason}`);
 
-    let reviewerEmails = meta.reviewerEmail ? [meta.reviewerEmail] : [];
-    if (!reviewerEmails.length) {
-      const byName = accounts.filter((a) => a.name.toLowerCase() === rec.reviewerName.toLowerCase());
-      const pool = byName.length ? byName : getFieldReviewers_(accounts, rec.domain, rec.studyField);
-      reviewerEmails = pool.map((a) => a.email);
-    }
-
-    sendEmail_(reviewerEmails, `Hasil review ${rec.id} perlu diperbaiki`, {
+    const reviewers = getAssignedReviewers_(accounts, rec);
+    sendEmail_(reviewers.map((r) => r.email), `Hasil review ${rec.id} perlu diperbaiki`, {
       preheader: `Koordinator meminta perbaikan hasil review ${rec.id}`,
       badge: { text: "PERLU REVISI", color: C.orange },
       title: "Hasil review perlu diperbaiki",
       greeting: `Yth. <b>${esc_(rec.reviewerName || "Reviewer")}</b>,`,
       paragraphs: ["Koordinator telah memeriksa hasil review Anda dan meminta beberapa perbaikan sebelum hasil dikirim ke penulis."],
-      rows: [["Kode pelacakan", rec.id], ["Judul", rec.title], ["Bidang", `${rec.domain}, ${rec.studyField}`]],
+      rows: [
+        ["Kode pelacakan", rec.id],
+        ["Judul", rec.title],
+        ["Bidang", `${rec.domain}, ${rec.studyField}`],
+        ["Tenggat perbaikan", deadlineText_(newDeadline)]
+      ],
       blocks: [{ title: "Alasan penolakan dari koordinator", html: multiline_(reason), text: reason, accent: C.orange }],
       buttons: [{ label: "Buka Portal Reviewer", url: SITE_URL, color: C.navy }],
       footnote: "Silakan login ke Portal Reviewer, perbaiki file koreksi atau catatan, lalu kirim ulang hasil review."
@@ -719,8 +775,8 @@ function processDecision(req) {
   }
 }
 
-/** Kirim naskah yang sudah disetujui ke reviewer sesuai bidang */
-function sendReviewerAssignment_(rec, reviewers) {
+/** Kirim naskah ke reviewer (penugasan baru atau naskah revisi dari penulis) */
+function sendReviewerAssignment_(rec, reviewers, isAuthorRevision) {
   let attachments = [];
   try {
     if (rec.originalFileId) attachments = [DriveApp.getFileById(rec.originalFileId).getBlob()];
@@ -730,35 +786,66 @@ function sendReviewerAssignment_(rec, reviewers) {
   const viewUrl = driveViewUrl_(rec.originalFileId);
 
   reviewers.forEach((rv) => {
-    sendEmail_(rv.email, `Manuskrip untuk direview: ${rec.id} (${rec.studyField})`, {
-      preheader: `Manuskrip baru bidang ${rec.studyField} siap direview`,
-      badge: { text: "TUGAS REVIEW", color: C.blue },
-      title: "Manuskrip baru siap direview",
-      greeting: `Yth. <b>${esc_(rv.name || "Reviewer")}</b>,`,
-      paragraphs: ["Koordinator telah menyetujui manuskrip berikut untuk ditelaah sesuai bidang kajian Anda. File PDF manuskrip terlampir pada email ini."],
-      rows: [
-        ["Kode pelacakan", rec.id],
-        ["Judul", rec.title],
-        ["Penulis", `${rec.authorName} (${rec.affiliation})`],
-        ["Bidang", `${rec.domain}, ${rec.studyField}`],
-        ["Tanggal masuk", rec.date]
-      ],
-      buttons: [
-        { label: "Buka Portal Reviewer", url: SITE_URL, color: C.navy }
-      ].concat(viewUrl ? [{ label: "Lihat PDF di Drive", url: viewUrl, color: C.blue }] : []),
-      footnote: "Setelah selesai, unggah file koreksi dan rekomendasi publikasi melalui Portal Reviewer. Hasil Anda akan diverifikasi koordinator sebelum dikirim ke penulis."
-    }, attachments);
+    sendEmail_(rv.email,
+      isAuthorRevision ? `Naskah revisi dari penulis: ${rec.id}` : `Manuskrip untuk direview: ${rec.id} (${rec.studyField})`, {
+        preheader: isAuthorRevision ? `Penulis telah mengunggah naskah revisi ${rec.id}` : `Manuskrip baru bidang ${rec.studyField} siap direview`,
+        badge: isAuthorRevision ? { text: "NASKAH REVISI", color: C.blue } : { text: "TUGAS REVIEW", color: C.blue },
+        title: isAuthorRevision ? "Penulis telah mengunggah naskah revisi" : "Manuskrip baru siap direview",
+        greeting: `Yth. <b>${esc_(rv.name || "Reviewer")}</b>,`,
+        paragraphs: [isAuthorRevision
+          ? "Penulis telah memperbaiki naskah sesuai hasil review sebelumnya dan mengunggahnya kembali dengan kode pelacakan yang sama. File PDF naskah revisi terlampir pada email ini."
+          : "Koordinator telah menyetujui manuskrip berikut untuk ditelaah sesuai bidang kajian Anda. File PDF manuskrip terlampir pada email ini."],
+        rows: [
+          ["Kode pelacakan", rec.id],
+          ["Judul", rec.title],
+          ["Penulis", `${rec.authorName} (${rec.affiliation})`],
+          ["Bidang", `${rec.domain}, ${rec.studyField}`],
+          ["Tenggat review", deadlineText_(rec.deadline)]
+        ],
+        buttons: [
+          { label: "Buka Portal Reviewer", url: SITE_URL, color: C.navy }
+        ].concat(viewUrl ? [{ label: "Lihat PDF di Drive", url: viewUrl, color: C.blue }] : []),
+        footnote: `Mohon selesaikan review sebelum tenggat. Unggah file koreksi dan rekomendasi publikasi melalui Portal Reviewer. Hasil Anda akan diverifikasi koordinator sebelum dikirim ke penulis.`
+      }, attachments);
   });
 }
 
-/** Kirim hasil akhir (PDF koreksi + rekomendasi jurnal) ke penulis */
-function sendFinalResultToAuthor_(rec) {
+/** Kirim hasil review (PDF koreksi + rekomendasi jurnal) ke penulis */
+function sendFinalResultToAuthor_(rec, needsAuthorRevision) {
   let attachments = [];
   const revisedId = driveIdFromUrl_(rec.revisedFileUrl);
   try {
     if (revisedId) attachments = [DriveApp.getFileById(revisedId).getBlob()];
   } catch (e) {
     attachments = [];
+  }
+
+  const blocks = [
+    { title: "Catatan reviewer", html: multiline_(rec.reviewNotes || "-"), text: rec.reviewNotes || "-" },
+    { title: "Rekomendasi jurnal tujuan", html: journalsHtml_(rec.journals), text: journalsText_(rec.journals), accent: C.sky }
+  ];
+
+  if (needsAuthorRevision) {
+    sendEmail_(rec.authorEmail, `Hasil review ${rec.id}: naskah perlu direvisi`, {
+      preheader: `Reviewer meminta revisi untuk manuskrip ${rec.id}`,
+      badge: { text: "PERLU REVISI", color: C.orange },
+      title: "Naskah Anda perlu direvisi",
+      greeting: `Yth. <b>${esc_(rec.authorName)}</b>,`,
+      paragraphs: [
+        "Proses penelaahan manuskrip Anda telah selesai dan diverifikasi koordinator. Reviewer meminta beberapa perbaikan sebelum naskah layak diajukan ke jurnal. File PDF hasil koreksi terlampir pada email ini.",
+        "Setelah naskah diperbaiki, unggah kembali melalui menu Tracker di website dengan <b>kode pelacakan yang sama</b>. Naskah revisi akan langsung diteruskan ke reviewer."
+      ],
+      rows: [
+        ["Kode pelacakan", rec.id],
+        ["Judul", rec.title],
+        ["Bidang", `${rec.domain}, ${rec.studyField}`],
+        ["Reviewer", rec.reviewerName]
+      ],
+      blocks: blocks,
+      buttons: [{ label: "Unggah Naskah Revisi", url: trackerUrl_(rec.id), color: C.navy }],
+      footnote: "Saat mengunggah, gunakan alamat email yang sama dengan saat pengajuan pertama."
+    }, attachments);
+    return;
   }
 
   sendEmail_(rec.authorEmail, `Hasil review manuskrip ${rec.id} dan rekomendasi jurnal`, {
@@ -773,17 +860,145 @@ function sendFinalResultToAuthor_(rec) {
       ["Bidang", `${rec.domain}, ${rec.studyField}`],
       ["Reviewer", rec.reviewerName]
     ],
-    blocks: [
-      { title: "Catatan reviewer", html: multiline_(rec.reviewNotes || "-"), text: rec.reviewNotes || "-" },
-      { title: "Rekomendasi jurnal tujuan", html: journalsHtml_(rec.journals), text: journalsText_(rec.journals), accent: C.sky }
-    ],
-    footnote: "Silakan perbaiki naskah sesuai masukan reviewer, lalu ajukan ke salah satu jurnal rekomendasi di atas. Semoga sukses dengan publikasi Anda."
+    blocks: blocks,
+    footnote: "Silakan sesuaikan naskah dengan masukan reviewer, lalu ajukan ke salah satu jurnal rekomendasi di atas. Semoga sukses dengan publikasi Anda."
   }, attachments);
 }
 
 /**
  * ============================================================================
- * ENDPOINT POST: Submit Manuskrip, Login, Mulai Review, & Kirim Hasil
+ * PENGINGAT OTOMATIS (3 HARI TANPA RESPONS)
+ * force = true dari GitHub Actions harian; false dari kunjungan website
+ * (maksimal sekali per 12 jam sebagai cadangan).
+ * ============================================================================
+ */
+function runReminders_(force) {
+  const props = PropertiesService.getScriptProperties();
+  const lastRun = Number(props.getProperty("LAST_REMINDER_RUN")) || 0;
+  const minGap = force ? 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
+  if (Date.now() - lastRun < minGap) return { skipped: true, sent: 0 };
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return { skipped: true, sent: 0 };
+  try {
+    props.setProperty("LAST_REMINDER_RUN", String(Date.now()));
+    const sheet = getManuscriptSheet_();
+    const data = sheet.getDataRange().getValues();
+    const accounts = getAccountsList_();
+    const sets = getApproverSets_(accounts);
+    const now = Date.now();
+    const gap = REMINDER_DAYS * DAY_MS;
+    let sent = 0;
+
+    for (let i = 1; i < data.length && sent < 40; i++) {
+      if (!data[i][0]) continue;
+      const rowNum = i + 1;
+      const rec = rowToRecord_(data[i]);
+      const watched = [STATUS.PENDING, STATUS.VERIFY, STATUS.QUEUE, STATUS.REVIEW, STATUS.REVISE];
+      if (watched.indexOf(rec.status) === -1) continue;
+
+      // Baris lama tanpa catatan waktu: mulai hitung dari sekarang
+      if (!rec.statusAt) {
+        const init = {};
+        init[COL.STATUS_AT] = new Date();
+        setCells_(sheet, rowNum, init);
+        continue;
+      }
+
+      const sinceStatus = now - rec.statusAt.getTime();
+      const sinceRemind = rec.lastRemind ? now - rec.lastRemind.getTime() : Infinity;
+      let due = false;
+      if (rec.status === STATUS.REVIEW) {
+        const nearDeadline = rec.deadline && rec.deadline.getTime() - now <= gap;
+        due = (nearDeadline || sinceStatus >= gap * 2) && sinceRemind >= gap;
+      } else {
+        due = sinceStatus >= gap && sinceRemind >= gap;
+      }
+      if (!due) continue;
+
+      const days = Math.floor(sinceStatus / DAY_MS);
+      if (rec.status === STATUS.PENDING || rec.status === STATUS.VERIFY) {
+        sendApproverReminder_(rec, sets, days);
+      } else {
+        sendReviewerReminder_(rec, getAssignedReviewers_(accounts, rec), days);
+      }
+
+      const values = {};
+      values[COL.LAST_REMIND] = new Date();
+      values[COL.HISTORY] = (rec.history ? rec.history + "\n" : "") + `[${fmtDateTime_(new Date())}] Email pengingat dikirim (${rec.status})`;
+      setCells_(sheet, rowNum, values);
+      sent++;
+    }
+    return { skipped: false, sent: sent };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function sendApproverReminder_(rec, sets, days) {
+  const isSubmission = rec.status === STATUS.PENDING;
+  const stage = isSubmission ? "submission" : "review";
+  const round = isSubmission ? 0 : rec.round;
+  const recipients = sets.primary.concat(sets.backup);
+
+  recipients.forEach((ap) => {
+    const isBackup = isInList_(ap.email, sets.backup);
+    sendEmail_(ap.email,
+      `Pengingat: ${isSubmission ? "persetujuan manuskrip" : "verifikasi hasil review"} ${rec.id}`, {
+        preheader: `Sudah ${days} hari menunggu keputusan koordinator`,
+        badge: { text: "PENGINGAT", color: C.orange },
+        title: isSubmission ? "Manuskrip masih menunggu persetujuan" : "Hasil review masih menunggu verifikasi",
+        greeting: `Yth. <b>${esc_(ap.name || "Koordinator")}</b>,`,
+        paragraphs: [
+          `Manuskrip berikut sudah <b>${days} hari</b> menunggu keputusan koordinator.` +
+          (isBackup ? " Anda menerima email ini sebagai koordinator cadangan, silakan ambil keputusan jika koordinator utama berhalangan." : "")
+        ],
+        rows: [
+          ["Kode pelacakan", rec.id],
+          ["Judul", rec.title],
+          ["Penulis", `${rec.authorName} (${rec.affiliation})`],
+          ["Bidang", `${rec.domain}, ${rec.studyField}`]
+        ].concat(isSubmission ? [] : [["Reviewer", rec.reviewerName], ["Keputusan reviewer", VERDICT_LABEL[rec.verdict] || VERDICT_LABEL.layak]]),
+        buttons: [
+          { label: "Setujui", url: decisionUrl_(rec.id, stage, round, "approve"), color: C.green },
+          { label: "Tolak", url: decisionUrl_(rec.id, stage, round, "reject"), color: C.red }
+        ],
+        buttonNote: "Tombol akan membuka halaman konfirmasi. Penolakan wajib disertai alasan."
+      });
+  });
+}
+
+function sendReviewerReminder_(rec, reviewers, days) {
+  if (!reviewers.length) return;
+  const overdue = rec.deadline && rec.deadline.getTime() < Date.now();
+  const what = rec.status === STATUS.REVISE
+    ? "perbaikan hasil review yang diminta koordinator"
+    : rec.status === STATUS.QUEUE ? "review manuskrip yang belum dimulai" : "review manuskrip";
+  reviewers.forEach((rv) => {
+    sendEmail_(rv.email, `Pengingat: ${what} ${rec.id}`, {
+      preheader: overdue ? "Tenggat review sudah lewat" : `Tenggat review ${fmtDate_(rec.deadline)}`,
+      badge: { text: overdue ? "LEWAT TENGGAT" : "PENGINGAT", color: overdue ? C.red : C.orange },
+      title: "Pengingat review manuskrip",
+      greeting: `Yth. <b>${esc_(rv.name || "Reviewer")}</b>,`,
+      paragraphs: [`Ini pengingat untuk ${what}. Status naskah sudah ${days} hari tidak berubah.`],
+      rows: [
+        ["Kode pelacakan", rec.id],
+        ["Judul", rec.title],
+        ["Bidang", `${rec.domain}, ${rec.studyField}`],
+        ["Status", rec.status],
+        ["Tenggat", deadlineText_(rec.deadline) || "-"]
+      ],
+      blocks: rec.status === STATUS.REVISE && rec.coordNote
+        ? [{ title: "Catatan koordinator", html: multiline_(rec.coordNote), text: rec.coordNote, accent: C.orange }]
+        : [],
+      buttons: [{ label: "Buka Portal Reviewer", url: SITE_URL, color: C.navy }]
+    });
+  });
+}
+
+/**
+ * ============================================================================
+ * ENDPOINT POST: Submit, Login, Mulai Review, Kirim Hasil, Unggah Revisi Penulis
  * ============================================================================
  */
 function doPost(e) {
@@ -808,7 +1023,7 @@ function doPost(e) {
 
       let activeQueueCount = 0;
       for (let i = 1; i < existingData.length; i++) {
-        const st = String(existingData[i][12]);
+        const st = String(existingData[i][COL.STATUS - 1]);
         if (existingData[i][0] && st !== STATUS.DONE && st !== STATUS.REJECTED) {
           activeQueueCount++;
         }
@@ -848,9 +1063,16 @@ function doPost(e) {
         "",                                 // P: Nama_File_Revisi
         "",                                 // Q: Link_PDF_Revisi
         "",                                 // R: Catatan_Reviewer
-        "[]"                                // S: Rekomendasi_Jurnal_JSON
+        "[]",                               // S: Rekomendasi_Jurnal_JSON
+        new Date(),                         // T: Waktu_Status
+        "",                                 // U: Tenggat_Review
+        "",                                 // V: Email_Reviewer
+        "",                                 // W: Catatan_Koordinator
+        0,                                  // X: Putaran_Review
+        "",                                 // Y: Pengingat_Terakhir
+        "",                                 // Z: Keputusan_Reviewer
+        `[${fmtDateTime_(new Date())}] Naskah diterima`  // AA: Riwayat
       ]);
-      setMeta_(trackingId, { round: 0, history: [] });
 
       const rec = {
         id: trackingId,
@@ -887,33 +1109,33 @@ function doPost(e) {
           ["Judul", rec.title],
           ["Nama file", rec.originalFileName]
         ],
-        buttons: [{ label: "Pantau Progres di Website", url: SITE_URL, color: C.navy }],
+        buttons: [{ label: "Pantau Progres di Website", url: trackerUrl_(trackingId), color: C.navy }],
         footnote: "Simpan kode pelacakan di atas untuk memantau progres melalui menu Tracker di website."
       });
 
-      // 2) PERMINTAAN PERSETUJUAN KE KOORDINATOR (PAK TORA)
+      // 2) PERMINTAAN PERSETUJUAN KE KOORDINATOR UTAMA (PAK TORA)
       const accounts = getAccountsList_();
-      const approvers = getApprovers_(accounts);
+      const sets = getApproverSets_(accounts);
       const viewUrl = driveViewUrl_(fileId);
-      approvers.forEach((ap) => {
+      sets.primary.forEach((ap) => {
         sendEmail_(ap.email, `Persetujuan diperlukan: manuskrip baru ${trackingId}`, {
           preheader: `${rec.authorName} mengajukan manuskrip bidang ${rec.studyField}`,
           badge: { text: "MENUNGGU PERSETUJUAN", color: C.orange },
           title: "Manuskrip baru menunggu persetujuan Anda",
           greeting: `Yth. <b>${esc_(ap.name || "Koordinator")}</b>,`,
-          paragraphs: ["Ada pengajuan manuskrip baru. Mohon periksa dan pilih Setujui untuk meneruskan naskah ke reviewer bidang terkait, atau Tolak jika naskah belum layak diproses."],
+          paragraphs: ["Ada pengajuan manuskrip baru. Mohon periksa lalu pilih Setujui untuk meneruskan naskah ke reviewer bidang terkait, atau Tolak dengan alasan jika naskah belum layak diproses."],
           rows: baseRows.concat([["Antrean", `#${queueNumber}`]]),
           blocks: viewUrl ? [{ title: "File manuskrip", html: `<a href="${viewUrl}" style="color:${C.blue};font-weight:700">Buka PDF manuskrip di Google Drive</a>`, text: viewUrl }] : [],
           buttons: [
             { label: "Setujui", url: decisionUrl_(trackingId, "submission", 0, "approve"), color: C.green },
             { label: "Tolak", url: decisionUrl_(trackingId, "submission", 0, "reject"), color: C.red }
           ],
-          buttonNote: "Tombol akan membuka halaman konfirmasi. Keputusan baru tersimpan setelah Anda menekan tombol konfirmasi di halaman tersebut."
+          buttonNote: `Tombol akan membuka halaman konfirmasi. Penolakan wajib disertai alasan. Jika belum ada keputusan dalam ${REMINDER_DAYS} hari, pengingat dikirim ke Anda dan koordinator cadangan.`
         });
       });
 
-      // 3) NOTIFIKASI INFO KE TORGAS (jika Torgas bukan penyetuju)
-      if (!isApproverEmail_(EMAIL_TORGAS, approvers)) {
+      // 3) NOTIFIKASI INFO KE TORGAS (jika Torgas bukan koordinator utama)
+      if (!isInList_(EMAIL_TORGAS, sets.primary)) {
         sendEmail_(EMAIL_TORGAS, `Manuskrip baru masuk: ${trackingId}`, {
           preheader: `${rec.authorName} mengajukan manuskrip bidang ${rec.studyField}`,
           badge: { text: "NASKAH BARU", color: C.blue },
@@ -968,12 +1190,13 @@ function doPost(e) {
 
       const data = getManuscriptSheet_().getDataRange().getValues();
       const allowedManuscripts = [];
+      const isAdmin = matched.role === "admin" || matched.role === "cadangan";
 
       for (let i = 1; i < data.length; i++) {
         if (!data[i][0]) continue;
         const m = mapRowToManuscript_(data[i], true);
 
-        if (matched.role === "admin") {
+        if (isAdmin) {
           allowedManuscripts.push(m);
         } else if (
           m.status !== STATUS.PENDING &&
@@ -987,8 +1210,8 @@ function doPost(e) {
 
       const safeProfile = {
         slot: matched.slot,
-        role: matched.role,
-        roleLabel: matched.role === "admin" ? "Admin Besar" : "Reviewer Bidang",
+        role: isAdmin ? "admin" : matched.role,
+        roleLabel: isAdmin ? "Admin Besar" : "Reviewer Bidang",
         name: matched.name,
         email: matched.email,
         specialty: matched.specialty,
@@ -1003,22 +1226,26 @@ function doPost(e) {
     }
 
     // ------------------------------------------------------------------------
-    // AKSI 3: TANDAI NASKAH SEDANG DIREVIEW (PROGRESS STEP 3)
+    // AKSI 3: TANDAI NASKAH SEDANG DIREVIEW
     // ------------------------------------------------------------------------
     if (action === "startReview") {
       const sheet = getManuscriptSheet_();
       const found = findRow_(sheet, payload.id);
-      if (found && String(found.row[12]) === STATUS.QUEUE) {
-        setStatus_(sheet, found.rowNum, STATUS.REVIEW, 3);
-        sheet.getRange(found.rowNum, 15).setValue(payload.reviewerName);
+      if (found) {
+        const rec = rowToRecord_(found.row);
+        if (rec.status === STATUS.QUEUE) {
+          const extra = {};
+          extra[COL.REVIEWER] = payload.reviewerName;
+          if (payload.reviewerEmail) extra[COL.REVIEWER_EMAIL] = payload.reviewerEmail;
+          updateStatus_(sheet, found.rowNum, rec, STATUS.REVIEW, extra, `Review dimulai oleh ${payload.reviewerName}`);
+        }
       }
       return createJsonResponse_({ success: true });
     }
 
     // ------------------------------------------------------------------------
     // AKSI 4: REVIEWER MENGIRIM HASIL KOREKSI & REKOMENDASI JURNAL
-    // Hasil TIDAK langsung ke penulis. Koordinator memverifikasi dulu
-    // lewat tombol Setujui/Tolak di email.
+    // Hasil diverifikasi koordinator dulu sebelum dikirim ke penulis.
     // ------------------------------------------------------------------------
     if (action === "completeReview") {
       const sheet = getManuscriptSheet_();
@@ -1028,23 +1255,26 @@ function doPost(e) {
         return createJsonResponse_({ success: false, message: "Kode manuskrip tidak ditemukan di database." });
       }
 
-      const currentStatus = String(found.row[12]);
+      const rec = rowToRecord_(found.row);
+      const currentStatus = rec.status;
       const allowed = [STATUS.QUEUE, STATUS.REVIEW, STATUS.REVISE];
       if (allowed.indexOf(currentStatus) === -1) {
         const msg = currentStatus === STATUS.VERIFY
           ? "Hasil review naskah ini sedang menunggu verifikasi koordinator."
           : currentStatus === STATUS.DONE
             ? "Naskah ini sudah selesai dan hasilnya sudah dikirim ke penulis."
-            : `Naskah ini belum bisa direview (status: ${currentStatus}).`;
+            : currentStatus === STATUS.AUTHOR
+              ? "Naskah ini sedang menunggu revisi dari penulis."
+              : `Naskah ini belum bisa direview (status: ${currentStatus}).`;
         return createJsonResponse_({ success: false, message: msg });
       }
 
       const targetRowNum = found.rowNum;
-      const rec = rowToRecord_(found.row);
       const monthFolderName = rec.monthFolder || "November 2026";
       const reviewerName = String(payload.reviewerName || "Tim Reviewer FPIK Unpad");
       const reviewNotes = String(payload.reviewNotes || "Naskah telah dikoreksi sesuai kaidah penulisan ilmiah. Silakan periksa catatan langsung pada file PDF terlampir.");
       const journals = Array.isArray(payload.recommendedJournals) ? payload.recommendedJournals : [];
+      const verdict = payload.verdict === "revisi" ? "revisi" : "layak";
 
       let revisedFileName = payload.revisedFileName || `REVISED_${rec.id}.pdf`;
       let revisedDownloadUrl = rec.revisedFileUrl;
@@ -1062,34 +1292,34 @@ function doPost(e) {
         revisedFileName = driveRevisedName;
       }
 
-      setStatus_(sheet, targetRowNum, STATUS.VERIFY, 3);
-      sheet.getRange(targetRowNum, 15).setValue(reviewerName);
-      sheet.getRange(targetRowNum, 16).setValue(revisedFileName);
-      sheet.getRange(targetRowNum, 17).setValue(revisedDownloadUrl);
-      sheet.getRange(targetRowNum, 18).setValue(reviewNotes);
-      sheet.getRange(targetRowNum, 19).setValue(JSON.stringify(journals));
-
       const accounts = getAccountsList_();
       const reviewerAcc = accounts.find((a) => payload.reviewerEmail && a.email.toLowerCase() === String(payload.reviewerEmail).toLowerCase())
         || accounts.find((a) => a.name.toLowerCase() === reviewerName.toLowerCase());
 
-      const meta = getMeta_(rec.id);
-      const round = (Number(meta.round) || 0) + 1;
+      const round = rec.round + 1;
       const wasRevision = currentStatus === STATUS.REVISE;
-      const prevNote = meta.note || "";
-      meta.round = round;
-      meta.reviewerEmail = reviewerAcc ? reviewerAcc.email : (meta.reviewerEmail || "");
-      meta.reviewerName = reviewerName;
-      meta.note = "";
-      setMeta_(rec.id, meta);
+      const prevNote = rec.coordNote;
 
-      // Email verifikasi ke koordinator (Pak Tora)
-      const approvers = getApprovers_(accounts);
+      const extra = {};
+      extra[COL.REVIEWER] = reviewerName;
+      extra[COL.REVNAME] = revisedFileName;
+      extra[COL.REVURL] = revisedDownloadUrl;
+      extra[COL.NOTES] = reviewNotes;
+      extra[COL.JOURNALS] = JSON.stringify(journals);
+      extra[COL.REVIEWER_EMAIL] = reviewerAcc ? reviewerAcc.email : rec.reviewerEmail;
+      extra[COL.COORD_NOTE] = "";
+      extra[COL.ROUND] = round;
+      extra[COL.VERDICT] = verdict;
+      updateStatus_(sheet, targetRowNum, rec, STATUS.VERIFY, extra,
+        `Hasil review putaran ${round} dikirim oleh ${reviewerName} (${VERDICT_LABEL[verdict]})`);
+
+      // Email verifikasi ke koordinator utama
+      const sets = getApproverSets_(accounts);
       const revViewUrl = driveViewUrl_(revisedFileId);
       const origViewUrl = driveViewUrl_(rec.originalFileId);
       const fileLinks = [
         revViewUrl ? `<a href="${revViewUrl}" style="color:${C.blue};font-weight:700">PDF hasil koreksi reviewer</a>` : "",
-        origViewUrl ? `<a href="${origViewUrl}" style="color:${C.blue};font-weight:700">PDF asli penulis</a>` : ""
+        origViewUrl ? `<a href="${origViewUrl}" style="color:${C.blue};font-weight:700">PDF naskah penulis</a>` : ""
       ].filter(Boolean).join(" &nbsp;|&nbsp; ");
 
       const blocks = [];
@@ -1100,19 +1330,22 @@ function doPost(e) {
       blocks.push({ title: "Rekomendasi publikasi", html: journalsHtml_(journals), text: journalsText_(journals), accent: C.sky });
       if (fileLinks) blocks.push({ title: "File", html: fileLinks, text: [revViewUrl, origViewUrl].filter(Boolean).join("\n") });
 
-      approvers.forEach((ap) => {
-        sendEmail_(ap.email, `Verifikasi hasil review: ${rec.id}${wasRevision ? " (revisi)" : ""}`, {
+      sets.primary.forEach((ap) => {
+        sendEmail_(ap.email, `Verifikasi hasil review: ${rec.id}${wasRevision ? " (perbaikan)" : ""}`, {
           preheader: `${reviewerName} telah mengirim hasil review ${rec.id}`,
           badge: { text: "MENUNGGU VERIFIKASI", color: C.orange },
           title: wasRevision ? "Hasil review yang sudah diperbaiki menunggu verifikasi" : "Hasil review menunggu verifikasi Anda",
           greeting: `Yth. <b>${esc_(ap.name || "Koordinator")}</b>,`,
-          paragraphs: ["Reviewer telah mengirim hasil telaah dan rekomendasi publikasi. Pilih Setujui untuk meneruskan hasil ke penulis, atau Tolak dengan alasan agar reviewer memperbaikinya."],
+          paragraphs: [verdict === "revisi"
+            ? "Reviewer telah mengirim hasil telaah dengan keputusan <b>naskah perlu direvisi oleh penulis</b>. Pilih Setujui untuk meneruskan hasil ke penulis (penulis akan diminta mengunggah revisi), atau Tolak dengan alasan agar reviewer memperbaikinya."
+            : "Reviewer telah mengirim hasil telaah dan rekomendasi publikasi. Pilih Setujui untuk meneruskan hasil ke penulis, atau Tolak dengan alasan agar reviewer memperbaikinya."],
           rows: [
             ["Kode pelacakan", rec.id],
             ["Judul", rec.title],
             ["Penulis", `${rec.authorName} (${rec.authorEmail})`],
             ["Bidang", `${rec.domain}, ${rec.studyField}`],
             ["Reviewer", reviewerName],
+            ["Keputusan reviewer", VERDICT_LABEL[verdict]],
             ["Putaran", `Ke-${round}`]
           ],
           blocks: blocks,
@@ -1127,9 +1360,77 @@ function doPost(e) {
       return createJsonResponse_({
         success: true,
         status: STATUS.VERIFY,
-        progressStep: 3,
+        progressStep: STEP_BY_STATUS[STATUS.VERIFY],
         revisedFileName: revisedFileName,
         revisedFileUrl: revisedDownloadUrl
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // AKSI 5: PENULIS MENGUNGGAH NASKAH REVISI DENGAN KODE PELACAKAN YANG SAMA
+    // ------------------------------------------------------------------------
+    if (action === "resubmit") {
+      const sheet = getManuscriptSheet_();
+      const found = findRow_(sheet, String(payload.id || "").trim());
+      if (!found) {
+        return createJsonResponse_({ success: false, message: "Kode pelacakan tidak ditemukan." });
+      }
+      const rec = rowToRecord_(found.row);
+      if (rec.status !== STATUS.AUTHOR) {
+        return createJsonResponse_({ success: false, message: "Naskah ini tidak sedang menunggu revisi dari penulis." });
+      }
+      if (String(payload.email || "").trim().toLowerCase() !== rec.authorEmail.trim().toLowerCase()) {
+        return createJsonResponse_({ success: false, message: "Email tidak cocok dengan email saat pengajuan pertama." });
+      }
+      if (!payload.fileBase64) {
+        return createJsonResponse_({ success: false, message: "File PDF naskah revisi belum diunggah." });
+      }
+
+      const version = (rec.history.match(/Naskah revisi penulis diunggah/g) || []).length + 2;
+      const targetFolder = getOrCreateMonthFolder_(rec.monthFolder || "November 2026");
+      const fileName = `[${rec.id}]_REVISI_PENULIS_V${version}_${payload.originalFileName || "naskah.pdf"}`;
+      const blob = Utilities.newBlob(Utilities.base64Decode(payload.fileBase64), "application/pdf", fileName);
+      const saved = targetFolder.createFile(blob);
+      saved.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      const newId = saved.getId();
+
+      const deadline = addDays_(REVIEW_DAYS);
+      const extra = {};
+      extra[COL.FILENAME] = payload.originalFileName || fileName;
+      extra[COL.FILEID] = newId;
+      extra[COL.FILEURL] = `https://drive.google.com/uc?export=download&id=${newId}`;
+      extra[COL.DEADLINE] = deadline;
+      extra[COL.VERDICT] = "";
+      extra[COL.COORD_NOTE] = "";
+      updateStatus_(sheet, found.rowNum, rec, STATUS.REVIEW, extra,
+        `Naskah revisi penulis diunggah (versi ${version}). Versi sebelumnya: ${rec.originalFileUrl}`);
+
+      rec.originalFileId = newId;
+      rec.deadline = deadline;
+      const accounts = getAccountsList_();
+      const reviewers = getAssignedReviewers_(accounts, rec);
+      if (reviewers.length) sendReviewerAssignment_(rec, reviewers, true);
+
+      sendEmail_(rec.authorEmail, `Naskah revisi ${rec.id} sudah kami terima`, {
+        preheader: `Naskah revisi ${rec.id} sudah diteruskan ke reviewer`,
+        badge: { text: "REVISI DITERIMA", color: C.blue },
+        title: "Naskah revisi Anda sudah kami terima",
+        greeting: `Yth. <b>${esc_(rec.authorName)}</b>,`,
+        paragraphs: ["Terima kasih, naskah revisi Anda sudah tersimpan dan diteruskan kembali ke reviewer untuk ditelaah."],
+        rows: [
+          ["Kode pelacakan", rec.id],
+          ["Judul", rec.title],
+          ["Versi naskah", `Ke-${version}`],
+          ["Target selesai review", fmtDate_(deadline)]
+        ],
+        buttons: [{ label: "Pantau Progres di Website", url: trackerUrl_(rec.id), color: C.navy }]
+      });
+
+      return createJsonResponse_({
+        success: true,
+        status: STATUS.REVIEW,
+        progressStep: STEP_BY_STATUS[STATUS.REVIEW],
+        reviewDeadline: deadline.toISOString()
       });
     }
 

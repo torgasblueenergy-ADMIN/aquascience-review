@@ -1,0 +1,17 @@
+name: Pengingat email harian
+
+# Memanggil backend sekali sehari agar email pengingat (3 hari tanpa respons)
+# terkirim ke koordinator dan reviewer. Jam 08.00 WIB.
+on:
+  schedule:
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+jobs:
+  pengingat:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Jalankan pengingat
+        run: |
+          curl -sSL --max-time 300 \
+            "https://script.google.com/macros/s/AKfycbzHNzbiKrz7EcXrRau_7ifQZXApXLS2QcreGctpNSCW6h3ZrBIYwPAERQzr4J2mpXOU/exec?task=pengingat"

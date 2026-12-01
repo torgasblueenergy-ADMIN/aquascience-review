@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * BACKEND API — AQUASCIENCE REVIEW FPIK UNPAD × TORGAS BLUE ENERGY
+ * BACKEND API — CLINIC MANUSCRIPT FPIK UNPAD × TORGAS BLUE ENERGY
  * Google Drive + Google Sheets + Gmail Automation
  * ============================================================================
  */
@@ -209,10 +209,10 @@ function doPost(e) {
       ]);
 
       // 1) KIRIM EMAIL TANDA TERIMA KE PENULIS
-      const authorSubject = `[AQUASCIENCE REVIEW] Tanda Terima Manuskrip — Kode Pelacakan: ${trackingId}`;
+      const authorSubject = `[CLINIC MANUSCRIPT] Tanda Terima Manuskrip — Kode Pelacakan: ${trackingId}`;
       const authorBody =
         `Yth. ${payload.authorName},\n\n` +
-        `Terima kasih telah mengajukan manuskrip ilmiah Anda ke layanan AQUASCIENCE REVIEW FPIK UNPAD.\n\n` +
+        `Terima kasih telah mengajukan manuskrip ilmiah Anda ke layanan CLINIC MANUSCRIPT FPIK UNPAD.\n\n` +
         `Detail Pengajuan Anda:\n` +
         `- Kode Pelacakan : ${trackingId}\n` +
         `- Urutan Antrean : #${queueNumber}\n` +
@@ -221,7 +221,7 @@ function doPost(e) {
         `- Nama File PDF   : ${payload.originalFileName}\n\n` +
         `Anda dapat memantau progres penelaahan secara berkala melalui menu Tracker di website dengan menggunakan kode pelacakan di atas.\n\n` +
         `Salam hormat,\n` +
-        `Tim AQUASCIENCE REVIEW FPIK UNPAD\n` +
+        `Tim CLINIC MANUSCRIPT FPIK UNPAD\n` +
         `Powered by Torgas Blue Energy`;
 
       MailApp.sendEmail({
@@ -254,7 +254,7 @@ function doPost(e) {
       if (internalRecipients) {
         const internalSubject = `[NASKAH BARU] ${trackingId} | ${payload.domain} — ${payload.studyField}`;
         const internalBody =
-          `Halo Tim Reviewer & Admin AQUASCIENCE REVIEW,\n\n` +
+          `Halo Tim Reviewer & Admin CLINIC MANUSCRIPT,\n\n` +
           `Terdapat pengajuan manuskrip baru yang masuk ke sistem antrean:\n\n` +
           `- Kode Pelacakan : ${trackingId} (Antrean #${queueNumber})\n` +
           `- Jurusan         : ${payload.domain}\n` +
@@ -262,8 +262,8 @@ function doPost(e) {
           `- Nama Penulis    : ${payload.authorName} (${affiliation})\n` +
           `- Judul Manuskrip : ${payload.title}\n` +
           `- Folder Arsip    : ${monthFolderName}\n\n` +
-          `Silakan login ke Portal Reviewer pada website AQUASCIENCE REVIEW untuk mengunduh dokumen PDF dan melakukan penelaahan.\n\n` +
-          `Sistem Otomatis AQUASCIENCE REVIEW FPIK UNPAD`;
+          `Silakan login ke Portal Reviewer pada website CLINIC MANUSCRIPT untuk mengunduh dokumen PDF dan melakukan penelaahan.\n\n` +
+          `Sistem Otomatis CLINIC MANUSCRIPT FPIK UNPAD`;
 
         MailApp.sendEmail({
           to: internalRecipients,
@@ -460,7 +460,7 @@ function doPost(e) {
       const authorSubject = `[HASIL REVIEW] ${trackingId} — Koreksi Manuskrip & Rekomendasi Jurnal`;
       const authorBody =
         `Yth. ${authorName},\n\n` +
-        `Proses penelaahan manuskrip Anda pada AQUASCIENCE REVIEW FPIK UNPAD telah selesai dilakukan.\n\n` +
+        `Proses penelaahan manuskrip Anda pada CLINIC MANUSCRIPT FPIK UNPAD telah selesai dilakukan.\n\n` +
         `Detail Manuskrip:\n` +
         `- Kode Pelacakan : ${trackingId}\n` +
         `- Bidang Kajian   : ${domain} — ${studyField}\n` +
@@ -472,7 +472,7 @@ function doPost(e) {
         `${journalTextList}` +
         `File PDF manuskrip yang telah dikoreksi terlampir langsung pada email ini. Silakan perbaiki naskah sesuai masukan reviewer dan ajukan ke salah satu jurnal rekomendasi di atas.\n\n` +
         `Salam hormat,\n` +
-        `Tim AQUASCIENCE REVIEW FPIK UNPAD\n` +
+        `Tim CLINIC MANUSCRIPT FPIK UNPAD\n` +
         `Powered by Torgas Blue Energy`;
 
       const mailOptions = {
@@ -515,7 +515,7 @@ function doPost(e) {
           `- Ditelaah Oleh   : ${reviewerName}\n\n` +
           `Daftar Jurnal yang Direkomendasikan kepada Penulis:\n` +
           `${journalSummaryOnly}\n\n` +
-          `Notifikasi Otomatis Sistem AQUASCIENCE REVIEW FPIK UNPAD`;
+          `Notifikasi Otomatis Sistem CLINIC MANUSCRIPT FPIK UNPAD`;
 
         MailApp.sendEmail({
           to: reportRecipients,

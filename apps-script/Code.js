@@ -5,8 +5,8 @@
  *
  * ALUR NASKAH
  *  1. Penulis submit          -> "Menunggu Persetujuan"
- *     Tanda terima ke penulis, email Setujui/Tolak ke koordinator (Pak Tora),
- *     info ke Torgas.
+ *     Tanda terima ke penulis, email Setujui/Tolak ke Pak Tora dan Torgas
+ *     (keputusan pertama yang berlaku).
  *  2. Koordinator Setujui     -> "Dalam Antrean", PDF dikirim ke reviewer bidang,
  *                                tenggat review 14 hari.
  *     Koordinator Tolak       -> "Ditolak", alasan (wajib) dikirim ke penulis.
@@ -1145,17 +1145,24 @@ function doPost(e) {
         footnote: "Simpan kode pelacakan di atas untuk memantau progres melalui menu Tracker di website."
       });
 
-      // 2) PERMINTAAN PERSETUJUAN KE KOORDINATOR UTAMA (PAK TORA)
+      // 2) PERMINTAAN PERSETUJUAN KE KOORDINATOR UTAMA (PAK TORA) DAN TORGAS
+      //    Keduanya mendapat tombol Setujui/Tolak. Keputusan yang masuk lebih
+      //    dulu yang berlaku; tombol milik yang lain otomatis tidak berlaku lagi.
       const accounts = getAccountsList_();
       const sets = getApproverSets_(accounts);
       const viewUrl = driveViewUrl_(fileId);
-      sets.primary.forEach((ap) => {
+      const submitApprovers = sets.primary.slice();
+      if (!isInList_(EMAIL_TORGAS, submitApprovers)) {
+        submitApprovers.push({ name: "Torgas Blue Energy", email: EMAIL_TORGAS });
+      }
+      submitApprovers.forEach((ap) => {
         sendEmail_(ap.email, `Persetujuan diperlukan: manuskrip baru ${trackingId}`, {
           preheader: `${rec.authorName} mengajukan manuskrip bidang ${rec.studyField}`,
           badge: { text: "MENUNGGU PERSETUJUAN", color: C.orange },
           title: "Manuskrip baru menunggu persetujuan Anda",
           greeting: `Yth. <b>${esc_(ap.name || "Koordinator")}</b>,`,
-          paragraphs: ["Ada pengajuan manuskrip baru. Mohon periksa lalu pilih Setujui untuk meneruskan naskah ke reviewer bidang terkait, atau Tolak dengan alasan jika naskah belum layak diproses."],
+          paragraphs: ["Ada pengajuan manuskrip baru. Mohon periksa lalu pilih Setujui untuk meneruskan naskah ke reviewer bidang terkait, atau Tolak dengan alasan jika naskah belum layak diproses.",
+            "Email ini dikirim ke Pak Tora dan Torgas. Keputusan yang masuk lebih dulu yang berlaku."],
           rows: baseRows.concat([["Antrean", `#${queueNumber}`]]),
           blocks: viewUrl ? [{ title: "File manuskrip", html: `<a href="${viewUrl}" style="color:${C.blue};font-weight:700">Buka PDF manuskrip di Google Drive</a>`, text: viewUrl }] : [],
           buttons: [
@@ -1165,17 +1172,6 @@ function doPost(e) {
           buttonNote: `Tombol akan membuka halaman konfirmasi. Penolakan wajib disertai alasan. Jika belum ada keputusan dalam ${REMINDER_DAYS} hari, pengingat dikirim ke Anda dan koordinator cadangan.`
         });
       });
-
-      // 3) NOTIFIKASI INFO KE TORGAS (jika Torgas bukan koordinator utama)
-      if (!isInList_(EMAIL_TORGAS, sets.primary)) {
-        sendEmail_(EMAIL_TORGAS, `Manuskrip baru masuk: ${trackingId}`, {
-          preheader: `${rec.authorName} mengajukan manuskrip bidang ${rec.studyField}`,
-          badge: { text: "NASKAH BARU", color: C.blue },
-          title: "Ada manuskrip baru yang masuk",
-          paragraphs: ["Pengajuan berikut sudah tersimpan dan sedang menunggu persetujuan koordinator."],
-          rows: baseRows.concat([["Antrean", `#${queueNumber}`], ["Folder arsip", monthFolderName]])
-        });
-      }
 
       return createJsonResponse_({
         success: true,

@@ -266,6 +266,17 @@ function fmtDate_(d) {
   return d ? Utilities.formatDate(d, "Asia/Jakarta", "dd MMM yyyy") : "";
 }
 
+/** Tanggal format Indonesia (mis. "11 Des 2026"), dipakai untuk kolom Tanggal_Submit */
+const BULAN_ID_ = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+function fmtDateId_(d) {
+  d = toDate_(d);
+  if (!d) return "";
+  const day = Utilities.formatDate(d, "Asia/Jakarta", "dd");
+  const month = Number(Utilities.formatDate(d, "Asia/Jakarta", "M")) - 1;
+  const year = Utilities.formatDate(d, "Asia/Jakarta", "yyyy");
+  return `${day} ${BULAN_ID_[month]} ${year}`;
+}
+
 function fmtDateTime_(d) {
   d = toDate_(d);
   return d ? Utilities.formatDate(d, "Asia/Jakarta", "dd MMM yyyy HH:mm") : "";
@@ -370,7 +381,8 @@ function rowToRecord_(row) {
   const legacy = needLegacy ? legacyMeta_(id) : {};
   return {
     id: id,
-    date: String(cell_(row, COL.DATE)),
+    // Sheets bisa mengubah teks tanggal menjadi objek Date; tampilkan tetap rapi
+    date: cell_(row, COL.DATE) instanceof Date ? fmtDateId_(cell_(row, COL.DATE)) : String(cell_(row, COL.DATE)),
     monthFolder: String(cell_(row, COL.MONTH)),
     authorName: String(cell_(row, COL.AUTHOR)),
     authorEmail: String(cell_(row, COL.EMAIL)),
@@ -1073,7 +1085,7 @@ function doPost(e) {
       const downloadUrl = `https://drive.google.com/uc?export=download&id=${fileId}`;
 
       // Tanggal dibuat server agar formatnya seragam (tidak ikut bahasa browser penulis)
-      const dateStr = fmtDate_(new Date());
+      const dateStr = fmtDateId_(new Date());
       const affiliation = payload.affiliation || "Peneliti Independen";
 
       sheet.appendRow([

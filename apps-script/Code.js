@@ -414,8 +414,9 @@ function mapRowToManuscript_(row, includeSensitive) {
     status: status,
     progressStep: STEP_BY_STATUS[status] || Number(cell_(row, COL.STEP)) || 1,
     reviewerName: rec.reviewerName || "Menunggu Penugasan Reviewer",
-    reviewNotes: rec.reviewNotes,
-    recommendedJournals: rec.journals,
+    // Catatan & rekomendasi baru tampil publik setelah diverifikasi koordinator
+    reviewNotes: (includeSensitive || status === STATUS.DONE || status === STATUS.AUTHOR) ? rec.reviewNotes : "",
+    recommendedJournals: (includeSensitive || status === STATUS.DONE || status === STATUS.AUTHOR) ? rec.journals : [],
     reviewDeadline: rec.deadline ? rec.deadline.toISOString() : "",
     reviewerVerdict: rec.verdict
   };
@@ -1020,8 +1021,14 @@ function doPost(e) {
       const sheet = getManuscriptSheet_();
       const existingData = sheet.getDataRange().getValues();
 
-      const totalExisting = Math.max(0, existingData.length - 1);
-      const nextNum = 1101 + totalExisting;
+      // Nomor berikutnya = nomor terbesar yang sudah ada + 1, agar kode tidak
+      // pernah dobel walaupun ada baris yang dihapus dari Sheet.
+      let maxNum = 1100;
+      for (let i = 1; i < existingData.length; i++) {
+        const m = String(existingData[i][0] || "").match(/-(\d+)$/);
+        if (m) maxNum = Math.max(maxNum, Number(m[1]));
+      }
+      const nextNum = maxNum + 1;
       const yearStr = new Date().getFullYear();
       const trackingId = `AQM-${yearStr}-${nextNum}`;
 
@@ -1045,7 +1052,8 @@ function doPost(e) {
       const fileId = savedFile.getId();
       const downloadUrl = `https://drive.google.com/uc?export=download&id=${fileId}`;
 
-      const dateStr = payload.date || Utilities.formatDate(new Date(), "Asia/Jakarta", "dd MMM yyyy");
+      // Tanggal dibuat server agar formatnya seragam (tidak ikut bahasa browser penulis)
+      const dateStr = fmtDate_(new Date());
       const affiliation = payload.affiliation || "Peneliti Independen";
 
       sheet.appendRow([

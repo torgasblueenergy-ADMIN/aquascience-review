@@ -1258,7 +1258,7 @@
             setResubmitMessage({ ok: false, text: isEn ? "Please enter your submission email and choose the revised PDF." : "Mohon isi email pengajuan dan pilih file PDF naskah revisi." });
             return;
           }
-          if (resubmitFile.type !== "application/pdf" || resubmitFile.size > 5 * 1024 * 1024) {
+          if ((resubmitFile.type !== "application/pdf" && !resubmitFile.name.toLowerCase().endsWith(".pdf")) || resubmitFile.size > 5 * 1024 * 1024) {
             setResubmitMessage({ ok: false, text: isEn ? "The file must be a PDF of at most 5 MB." : "File harus berformat PDF dengan ukuran maksimal 5 MB." });
             return;
           }

@@ -3331,12 +3331,34 @@
                                       : "Kirim Hasil ke Koordinator untuk Diverifikasi"}
                                 </span>
                               </button>
-                              {/* Pemberitahuan tepat di bawah tombol Kirim agar langsung terlihat */}
-                              {reviewSuccessBanner && (
-                                <div role="status" className="p-4 bg-[#004b8e] text-[#ffffff] text-xs sm:text-sm flex items-start gap-3">
-                                  <CheckCircleIcon className="w-5 h-5 text-[#38bdf8] shrink-0 mt-0.5" />
-                                  <span>{reviewSuccessBanner}</span>
-                                </div>
+                              {/* Pemberitahuan sukses tampil sebagai popup di tengah layar */}
+                              {reviewSuccessBanner && ReactDOM.createPortal(
+                                <div
+                                  onClick={() => setReviewSuccessBanner("")}
+                                  data-lenis-prevent
+                                  role="dialog"
+                                  aria-modal="true"
+                                  className="fixed inset-0 z-[100] flex items-center justify-center bg-[#000000]/60 backdrop-blur-sm p-4 overflow-y-auto"
+                                >
+                                  <div onClick={(e) => e.stopPropagation()} className="relative w-full max-w-lg my-auto bg-[#004b8e] text-[#ffffff] p-6 sm:p-8 border border-[#0693e3]/40 shadow-2xl">
+                                    <div className="flex items-start gap-3 sm:gap-4">
+                                      <CheckCircleIcon className="w-7 h-7 text-[#38bdf8] shrink-0 mt-0.5" />
+                                      <div className="space-y-3 flex-1 min-w-0">
+                                        <p className="text-xs font-bold uppercase tracking-widest text-[#dfdfdf]">{isEn ? "Review Sent Successfully" : "Hasil Review Berhasil Dikirim"}</p>
+                                        <p className="text-sm leading-relaxed break-words">{reviewSuccessBanner}</p>
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      autoFocus
+                                      onClick={() => setReviewSuccessBanner("")}
+                                      className="mt-6 w-full py-3 bg-[#0693e3] hover:bg-[#ffffff] hover:text-[#004b8e] text-[#ffffff] font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
+                                    >
+                                      OK
+                                    </button>
+                                  </div>
+                                </div>,
+                                document.body,
                               )}
 
                               {reviewErrorBanner && (

@@ -46,6 +46,10 @@ const REVIEWER_REVISE_DAYS = 7;  // tenggat perbaikan hasil review setelah ditol
 const REMINDER_DAYS        = 3;  // pengingat jika belum ada respons
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// Kirim ulang email hasil review ke penulis (sekali per kode, dijalankan lewat ?task=pengingat).
+// Tambahkan kode di sini bila perlu mengirim ulang; yang sudah terkirim tidak dikirim dua kali.
+const RESEND_RESULT_IDS = ["AQM-2026-1104"];
+
 const SHEET_MANUSCRIPTS = "Manuscripts";
 const SHEET_ACCOUNTS    = "Accounts";
 
@@ -483,7 +487,8 @@ function doGet(e) {
   }
   if (params.task === "pengingat") {
     try {
-      return createJsonResponse_(Object.assign({ success: true }, runReminders_(true)));
+      const resent = runResendQueue_();
+      return createJsonResponse_(Object.assign({ success: true, resent: resent }, runReminders_(true)));
     } catch (err) {
       return createJsonResponse_({ success: false, message: err.toString() });
     }
@@ -847,7 +852,39 @@ function sendReviewerAssignment_(rec, reviewers, isAuthorRevision) {
   });
 }
 
-/** Kirim hasil review (PDF koreksi + rekomendasi jurnal) ke penulis */
+/** Kirim ulang hasil review untuk kode di RESEND_RESULT_IDS (masing-masing sekali saja) */
+function runResendQueue_() {
+  const done = [];
+  if (!RESEND_RESULT_IDS.length) return done;
+  const props = PropertiesService.getScriptProperties();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return done;
+  try {
+    const sheet = getManuscriptSheet_();
+    RESEND_RESULT_IDS.forEach((id) => {
+      const key = "RESENT_" + id;
+      if (props.getProperty(key)) return;
+      const found = findRow_(sheet, id);
+      if (!found) { done.push(`${id}: tidak ditemukan`); return; }
+      const rec = rowToRecord_(found.row);
+      if (rec.status !== STATUS.DONE && rec.status !== STATUS.AUTHOR) {
+        done.push(`${id}: dilewati (status ${rec.status})`);
+        return;
+      }
+      const attached = sendFinalResultToAuthor_(rec, rec.status === STATUS.AUTHOR);
+      props.setProperty(key, new Date().toISOString());
+      const values = {};
+      values[COL.HISTORY] = (rec.history ? rec.history + "\n" : "") + `[${fmtDateTime_(new Date())}] Hasil review dikirim ulang ke penulis`;
+      setCells_(sheet, found.rowNum, values);
+      done.push(`${id}: terkirim ulang ke ${rec.authorEmail} (lampiran PDF: ${attached ? "ya" : "tidak"})`);
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  return done;
+}
+
+/** Kirim hasil review (PDF koreksi + rekomendasi jurnal) ke penulis. Mengembalikan true jika PDF terlampir. */
 function sendFinalResultToAuthor_(rec, needsAuthorRevision) {
   let attachments = [];
   const revisedId = driveIdFromUrl_(rec.revisedFileUrl);
@@ -893,7 +930,7 @@ function sendFinalResultToAuthor_(rec, needsAuthorRevision) {
       buttons: downloadBtn.concat([{ label: "Unggah Naskah Revisi", url: trackerUrl_(rec.id), color: C.navy }]),
       footnote: "Saat mengunggah, gunakan alamat email yang sama dengan saat pengajuan pertama."
     }, attachments);
-    return;
+    return attached;
   }
 
   sendEmail_(rec.authorEmail, `Hasil review manuskrip ${rec.id} dan rekomendasi jurnal`, {
@@ -912,6 +949,7 @@ function sendFinalResultToAuthor_(rec, needsAuthorRevision) {
     buttons: downloadBtn,
     footnote: "Silakan sesuaikan naskah dengan masukan reviewer, lalu ajukan ke salah satu jurnal rekomendasi di atas. Semoga sukses dengan publikasi Anda."
   }, attachments);
+  return attached;
 }
 
 /**

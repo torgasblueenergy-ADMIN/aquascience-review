@@ -852,10 +852,21 @@ function sendFinalResultToAuthor_(rec, needsAuthorRevision) {
   let attachments = [];
   const revisedId = driveIdFromUrl_(rec.revisedFileUrl);
   try {
-    if (revisedId) attachments = [DriveApp.getFileById(revisedId).getBlob()];
+    if (revisedId) {
+      const blob = DriveApp.getFileById(revisedId).getBlob();
+      blob.setContentType("application/pdf");
+      attachments = [blob];
+    }
   } catch (e) {
+    console.error(`Gagal mengambil PDF koreksi ${rec.id} (${revisedId}): ${e}`);
     attachments = [];
   }
+  const attached = attachments.length > 0;
+  const revViewUrl = driveViewUrl_(revisedId);
+  const fileSentence = attached
+    ? "File PDF hasil koreksi reviewer terlampir pada email ini dan juga bisa diunduh lewat tombol di bawah."
+    : "File PDF hasil koreksi reviewer bisa diunduh lewat tombol di bawah.";
+  const downloadBtn = revViewUrl ? [{ label: "Unduh PDF Hasil Koreksi", url: revViewUrl, color: C.blue }] : [];
 
   const blocks = [
     { title: "Catatan reviewer", html: multiline_(rec.reviewNotes || "-"), text: rec.reviewNotes || "-" },
@@ -869,7 +880,7 @@ function sendFinalResultToAuthor_(rec, needsAuthorRevision) {
       title: "Naskah Anda perlu direvisi",
       greeting: `Yth. <b>${esc_(rec.authorName)}</b>,`,
       paragraphs: [
-        "Proses penelaahan manuskrip Anda telah selesai dan diverifikasi koordinator. Reviewer meminta beberapa perbaikan sebelum naskah layak diajukan ke jurnal. File PDF hasil koreksi terlampir pada email ini.",
+        "Proses penelaahan manuskrip Anda telah selesai dan diverifikasi koordinator. Reviewer meminta beberapa perbaikan sebelum naskah layak diajukan ke jurnal. " + fileSentence,
         "Setelah naskah diperbaiki, unggah kembali melalui menu Tracker di website dengan <b>kode pelacakan yang sama</b>. Naskah revisi akan langsung diteruskan ke reviewer."
       ],
       rows: [
@@ -879,7 +890,7 @@ function sendFinalResultToAuthor_(rec, needsAuthorRevision) {
         ["Reviewer", rec.reviewerName]
       ],
       blocks: blocks,
-      buttons: [{ label: "Unggah Naskah Revisi", url: trackerUrl_(rec.id), color: C.navy }],
+      buttons: downloadBtn.concat([{ label: "Unggah Naskah Revisi", url: trackerUrl_(rec.id), color: C.navy }]),
       footnote: "Saat mengunggah, gunakan alamat email yang sama dengan saat pengajuan pertama."
     }, attachments);
     return;
@@ -890,7 +901,7 @@ function sendFinalResultToAuthor_(rec, needsAuthorRevision) {
     badge: { text: "REVIEW SELESAI", color: C.green },
     title: "Hasil review manuskrip Anda",
     greeting: `Yth. <b>${esc_(rec.authorName)}</b>,`,
-    paragraphs: ["Proses penelaahan manuskrip Anda di Clinic Manuscript FPIK Unpad telah selesai dan sudah diverifikasi koordinator. File PDF hasil koreksi terlampir pada email ini."],
+    paragraphs: ["Proses penelaahan manuskrip Anda di Clinic Manuscript FPIK Unpad telah selesai dan sudah diverifikasi koordinator. " + fileSentence],
     rows: [
       ["Kode pelacakan", rec.id],
       ["Judul", rec.title],
@@ -898,6 +909,7 @@ function sendFinalResultToAuthor_(rec, needsAuthorRevision) {
       ["Reviewer", rec.reviewerName]
     ],
     blocks: blocks,
+    buttons: downloadBtn,
     footnote: "Silakan sesuaikan naskah dengan masukan reviewer, lalu ajukan ke salah satu jurnal rekomendasi di atas. Semoga sukses dengan publikasi Anda."
   }, attachments);
 }

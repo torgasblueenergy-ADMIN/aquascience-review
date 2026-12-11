@@ -184,6 +184,26 @@ function getApproverSets_(accounts) {
   return { primary: [primary], backup: backup };
 }
 
+/**
+ * Verifikasi ulang email + PIN untuk aksi reviewer (mulai review, kirim hasil).
+ * Reviewer hanya boleh menangani naskah di bidangnya; admin/cadangan semua bidang.
+ */
+function authReviewerAction_(payload, rec) {
+  const email = String(payload.reviewerEmail || "").trim().toLowerCase();
+  const pin = String(payload.pin || "").trim();
+  const sessionMsg = "Sesi login tidak valid atau sudah berakhir. Silakan keluar lalu login ulang dengan email dan PIN Anda.";
+  if (!email || !pin) return { ok: false, message: sessionMsg };
+  const acc = getAccountsList_().find((a) => a.email.toLowerCase() === email && a.pin === pin);
+  if (!acc) return { ok: false, message: sessionMsg };
+  const isAdmin = acc.role === "admin" || acc.role === "cadangan";
+  if (!isAdmin && rec && (
+    acc.specialty.toLowerCase() !== String(rec.domain).toLowerCase() ||
+    acc.expertise.toLowerCase() !== String(rec.studyField).toLowerCase())) {
+    return { ok: false, message: "Naskah ini bukan bidang kajian akun Anda." };
+  }
+  return { ok: true, account: acc };
+}
+
 function isInList_(email, list) {
   return list.some((a) => a.email.toLowerCase() === String(email).toLowerCase());
 }
@@ -1245,6 +1265,10 @@ function doPost(e) {
       const found = findRow_(sheet, payload.id);
       if (found) {
         const rec = rowToRecord_(found.row);
+        const auth = authReviewerAction_(payload, rec);
+        if (!auth.ok) return createJsonResponse_({ success: false, message: auth.message });
+        payload.reviewerName = auth.account.name;
+        payload.reviewerEmail = auth.account.email;
         if (rec.status === STATUS.QUEUE) {
           const extra = {};
           extra[COL.REVIEWER] = payload.reviewerName;
@@ -1268,6 +1292,10 @@ function doPost(e) {
       }
 
       const rec = rowToRecord_(found.row);
+      const auth = authReviewerAction_(payload, rec);
+      if (!auth.ok) return createJsonResponse_({ success: false, message: auth.message });
+      payload.reviewerName = auth.account.name;
+      payload.reviewerEmail = auth.account.email;
       const currentStatus = rec.status;
       const allowed = [STATUS.QUEUE, STATUS.REVIEW, STATUS.REVISE];
       if (allowed.indexOf(currentStatus) === -1) {

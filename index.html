@@ -840,6 +840,9 @@
         const [loggedReviewer, setLoggedReviewer] = useState(null);
         const [loginEmail, setLoginEmail] = useState("");
         const [loginPin, setLoginPin] = useState("");
+        // PIN disimpan sementara di memori selama sesi login (tidak di localStorage),
+        // dikirim ulang agar server bisa memverifikasi setiap aksi reviewer.
+        const sessionPinRef = useRef("");
         const [loginError, setLoginError] = useState("");
         const [isLoggingIn, setIsLoggingIn] = useState(false);
 
@@ -1030,6 +1033,7 @@
             }
 
             const allowedList = Array.isArray(result.manuscripts) ? result.manuscripts : [];
+            sessionPinRef.current = loginPin.trim();
             setLoggedReviewer(result.reviewer);
             setManuscripts(allowedList);
             setLoginEmail("");
@@ -1065,6 +1069,7 @@
               body: JSON.stringify({
                 action: "startReview",
                 id: manuscriptId,
+                pin: sessionPinRef.current,
                 reviewerName: loggedReviewer.name,
                 reviewerEmail: loggedReviewer.email,
               }),
@@ -1083,6 +1088,8 @@
                     : m,
                 ),
               );
+            } else {
+              setReviewErrorBanner(result?.message || (isEn ? "Failed to start the review." : "Gagal memulai review."));
             }
           } catch (err) {
             console.error("Gagal memperbarui status review:", err);
@@ -1161,6 +1168,7 @@
               body: JSON.stringify({
                 action: "completeReview",
                 id: selectedReviewId,
+                pin: sessionPinRef.current,
                 reviewerName: loggedReviewer.name,
                 reviewerEmail: loggedReviewer.email,
                 verdict: reviewVerdictInput,
@@ -2849,6 +2857,7 @@
 
                         <button
                           onClick={() => {
+                            sessionPinRef.current = "";
                             setLoggedReviewer(null);
                             setSelectedReviewId(null);
                             fetchPublicManuscripts();

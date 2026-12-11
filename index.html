@@ -786,8 +786,11 @@
         }, []);
 
         // Muat data antrean publik saat aplikasi pertama kali dibuka
+        // (dilewati jika ada sesi login tersimpan; data diambil saat sesi dipulihkan)
         useEffect(() => {
-          fetchPublicManuscripts();
+          let hasSession = false;
+          try { hasSession = !!sessionStorage.getItem("cm_login_session"); } catch (e) {}
+          if (!hasSession) fetchPublicManuscripts();
         }, [fetchPublicManuscripts]);
 
         // Fungsi masuk ke halaman Form Submit setelah memilih Bidang Kajian
@@ -1044,6 +1047,7 @@
 
             const allowedList = Array.isArray(result.manuscripts) ? result.manuscripts : [];
             sessionPinRef.current = loginPin.trim();
+            saveSession(result.reviewer.email, loginPin.trim());
             setLoggedReviewer(result.reviewer);
             setManuscripts(allowedList);
             setLoginEmail("");
@@ -1068,6 +1072,47 @@
           }
         };
 
+        // Sesi login diingat di tab ini saja (sessionStorage): tidak logout saat F5,
+        // otomatis hilang saat tab ditutup atau menekan Keluar.
+        const SESSION_KEY = "cm_login_session";
+        const saveSession = (email, pin) => {
+          try { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ email, pin })); } catch (e) {}
+        };
+        const clearSession = () => {
+          try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
+        };
+        const [isRestoringSession, setIsRestoringSession] = useState(() => {
+          try { return !!sessionStorage.getItem(SESSION_KEY); } catch (e) { return false; }
+        });
+        useEffect(() => {
+          let saved = null;
+          try { saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null"); } catch (e) { saved = null; }
+          if (!saved || !saved.email || !saved.pin) { setIsRestoringSession(false); return; }
+          (async () => {
+            try {
+              const response = await fetch(WEB_APP_URL, {
+                method: "POST",
+                headers: { "Content-Type": "text/plain;charset=utf-8" },
+                body: JSON.stringify({ action: "login", email: saved.email, pin: saved.pin }),
+              });
+              const result = await response.json();
+              if (!result || !result.success) { clearSession(); fetchPublicManuscripts(); return; }
+              const list = Array.isArray(result.manuscripts) ? result.manuscripts : [];
+              sessionPinRef.current = saved.pin;
+              setLoggedReviewer(result.reviewer);
+              setManuscripts(list);
+              setSelectedReviewId(list.length ? list[0].id : null);
+              setActiveView("dashboard");
+              setIsLoadingData(false);
+            } catch (e) {
+              // koneksi gagal: biarkan sesi tersimpan, pengguna bisa refresh lagi
+              fetchPublicManuscripts();
+            } finally {
+              setIsRestoringSession(false);
+            }
+          })();
+        }, []);
+
         // Muat ulang data dashboard tanpa logout (pakai email + PIN sesi aktif)
         const [isRefreshingDashboard, setIsRefreshingDashboard] = useState(false);
         const [dashboardRefreshInfo, setDashboardRefreshInfo] = useState("");
@@ -1083,6 +1128,7 @@
             });
             const result = await response.json();
             if (!result || !result.success) {
+              clearSession();
               setDashboardRefreshInfo(isEn ? "Session expired. Please log out and log in again." : "Sesi berakhir. Silakan keluar lalu login ulang.");
               return;
             }
@@ -2911,6 +2957,7 @@
                         <button
                           onClick={() => {
                             sessionPinRef.current = "";
+                            clearSession();
                             setLoggedReviewer(null);
                             setSelectedReviewId(null);
                             fetchPublicManuscripts();

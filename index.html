@@ -843,6 +843,7 @@
         // PIN disimpan sementara di memori selama sesi login (tidak di localStorage),
         // dikirim ulang agar server bisa memverifikasi setiap aksi reviewer.
         const sessionPinRef = useRef("");
+        const [startReviewError, setStartReviewError] = useState("");
         const [loginError, setLoginError] = useState("");
         const [isLoggingIn, setIsLoggingIn] = useState(false);
 
@@ -1061,6 +1062,7 @@
         // Tandai naskah "Sedang Direview" di Google Sheets
         const handleStartReview = async (manuscriptId) => {
           if (!loggedReviewer || isStartingReview) return;
+          setStartReviewError("");
           try {
             setIsStartingReview(true);
             const response = await fetch(WEB_APP_URL, {
@@ -1089,7 +1091,7 @@
                 ),
               );
             } else {
-              setReviewErrorBanner(result?.message || (isEn ? "Failed to start the review." : "Gagal memulai review."));
+              setStartReviewError(result?.message || (isEn ? "Failed to start the review." : "Gagal memulai review."));
             }
           } catch (err) {
             console.error("Gagal memperbarui status review:", err);
@@ -2183,13 +2185,6 @@
                           </p>
                         </div>
 
-                        {formError && (
-                          <div className="mb-6 p-4 bg-[#f2552c]/10 border border-[#f2552c] text-[#f2552c] text-xs sm:text-sm flex items-start gap-3">
-                            <AlertCircleIcon className="w-5 h-5 shrink-0 mt-0.5" />
-                            <span>{formError}</span>
-                          </div>
-                        )}
-
                         <form onSubmit={handleManuscriptSubmit} className="space-y-5 sm:space-y-6">
                           <div>
                             <label className="block text-xs font-bold uppercase tracking-wider text-[#353535] mb-2">{isEn ? "Selected Research Field *" : "Bidang Kajian Terpilih *"}</label>
@@ -2288,6 +2283,13 @@
                             <SendIcon className="w-4 h-4" />
                             <span>{isSubmitting ? (isEn ? "Uploading PDF & Sending Notification..." : "Mengunggah PDF ke Drive & Mengirim Notifikasi...") : isEn ? "Submit Manuscript to Queue" : "Kirim Manuskrip ke Antrean"}</span>
                           </button>
+
+                          {formError && (
+                            <div role="alert" className="p-4 bg-[#f2552c]/10 border border-[#f2552c] text-[#f2552c] text-xs sm:text-sm flex items-start gap-3">
+                              <AlertCircleIcon className="w-5 h-5 shrink-0 mt-0.5" />
+                              <span>{formError}</span>
+                            </div>
+                          )}
                         </form>
                       </div>
                     </div>
@@ -2964,20 +2966,6 @@
                           </div>
                         ) : (
                           <div className="bg-[#ffffff] text-[#333333] border border-[#ffffff]/40 p-5 sm:p-8 space-y-6 shadow-xl">
-                            {reviewSuccessBanner && (
-                              <div className="p-4 bg-[#004b8e] text-[#ffffff] text-xs sm:text-sm flex items-start gap-3">
-                                <CheckCircleIcon className="w-5 h-5 text-[#38bdf8] shrink-0 mt-0.5" />
-                                <span>{reviewSuccessBanner}</span>
-                              </div>
-                            )}
-
-                            {reviewErrorBanner && (
-                              <div className="p-4 bg-[#f2552c]/10 border border-[#f2552c] text-[#b91c1c] text-xs sm:text-sm flex items-start gap-3">
-                                <AlertCircleIcon className="w-5 h-5 shrink-0 mt-0.5" />
-                                <span>{reviewErrorBanner}</span>
-                              </div>
-                            )}
-
                             {activeReviewManuscript.status === "Revisi Reviewer" && (
                               <div className="p-4 bg-[#f2552c]/10 border border-[#f2552c] text-xs sm:text-sm text-[#333333]">
                                 <p className="font-bold text-[#f2552c] mb-1">{isEn ? "Rejected by coordinator, please revise and resend:" : "Ditolak koordinator, mohon perbaiki lalu kirim ulang:"}</p>
@@ -3032,6 +3020,9 @@
                                   </button>
                                 )}
                               </div>
+                              {startReviewError && (
+                                <p role="alert" className="mb-3 text-xs font-semibold text-[#b91c1c]">{startReviewError}</p>
+                              )}
                               <h2 className="font-display text-lg sm:text-2xl font-bold text-[#000000] mb-3">{activeReviewManuscript.title}</h2>
                               <p className="text-xs text-[#666666] mb-4 break-words">
                                 {isEn ? "Author:" : "Penulis:"} <strong>{activeReviewManuscript.authorName}</strong> ({activeReviewManuscript.authorEmail}) — {activeReviewManuscript.affiliation}
@@ -3241,6 +3232,20 @@
                                       : "Kirim Hasil ke Koordinator untuk Diverifikasi"}
                                 </span>
                               </button>
+                              {/* Pemberitahuan tepat di bawah tombol Kirim agar langsung terlihat */}
+                              {reviewSuccessBanner && (
+                                <div role="status" className="p-4 bg-[#004b8e] text-[#ffffff] text-xs sm:text-sm flex items-start gap-3">
+                                  <CheckCircleIcon className="w-5 h-5 text-[#38bdf8] shrink-0 mt-0.5" />
+                                  <span>{reviewSuccessBanner}</span>
+                                </div>
+                              )}
+
+                              {reviewErrorBanner && (
+                                <div role="alert" className="p-4 bg-[#f2552c]/10 border border-[#f2552c] text-[#b91c1c] text-xs sm:text-sm flex items-start gap-3">
+                                  <AlertCircleIcon className="w-5 h-5 shrink-0 mt-0.5" />
+                                  <span>{reviewErrorBanner}</span>
+                                </div>
+                              )}
                             </form>
                           </div>
                         )}

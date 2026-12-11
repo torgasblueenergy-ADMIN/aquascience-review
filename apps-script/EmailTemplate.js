@@ -106,7 +106,15 @@ function sendEmail_(to, subject, opt, attachments) {
     htmlBody: renderEmailHtml_(opt)
   };
   if (attachments && attachments.length) mail.attachments = attachments;
-  MailApp.sendEmail(mail);
+  // Gagal kirim email (mis. kuota harian habis) tidak boleh membatalkan proses
+  // yang datanya sudah tersimpan di Sheet. Kesalahan dicatat di log Apps Script.
+  try {
+    MailApp.sendEmail(mail);
+    return true;
+  } catch (err) {
+    console.error(`Gagal kirim email ke ${recipients} (${subject}): ${err}`);
+    return false;
+  }
 }
 
 function journalsHtml_(journals) {

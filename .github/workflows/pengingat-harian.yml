@@ -12,6 +12,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Jalankan pengingat
+        # Gagal (merah) jika backend tidak merespons atau membalas success:false,
+        # supaya masalah pengingat terlihat di tab Actions.
         run: |
-          curl -sSL --max-time 300 \
-            "https://script.google.com/macros/s/AKfycbzHNzbiKrz7EcXrRau_7ifQZXApXLS2QcreGctpNSCW6h3ZrBIYwPAERQzr4J2mpXOU/exec?task=pengingat"
+          RES=$(curl -fsSL --max-time 300 \
+            "https://script.google.com/macros/s/AKfycbzHNzbiKrz7EcXrRau_7ifQZXApXLS2QcreGctpNSCW6h3ZrBIYwPAERQzr4J2mpXOU/exec?task=pengingat")
+          echo "$RES"
+          echo "$RES" | grep -q '"success":true' || { echo "::error::Pengingat gagal: $RES"; exit 1; }
